@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 294" width="1080" height="294" role="img" aria-labelledby="title desc" xml:lang="fr">
+  <title id="title">Une lecture qui s’endort puis reprend</title>
+  <desc id="desc">De gauche à droite, le lecteur EL0 appelle read sur un pipe vide dont un écrivain détient encore l’extrémité d’écriture. Le noyau place le lecteur en attente et recule son adresse de retour de quatre octets. L’ordonnanceur peut alors exécuter l’écrivain EL0. Son appel write dépose des octets dans le pipe et rend le lecteur prêt. Quand l’ordonnanceur le choisit, eret le ramène à l’instruction svc. Le même appel read est exécuté de nouveau, retire les octets du pipe, les copie dans la mémoire du lecteur et lui rend leur nombre.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#1c614c"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="1078" height="292" rx="18" fill="#f8faf5" stroke="#c8d4c9"/>
+  <rect x="28" y="22" width="5" height="27" rx="2" fill="#1c614c"/>
+  <g font-family="DejaVu Sans, Arial, sans-serif">
+    <text x="46" y="44" fill="#182b28" font-size="26" font-weight="700">Une lecture qui s’endort puis reprend</text>
+    <g stroke="#c8d4c9">
+      <rect x="28" y="63" width="1024" height="64" rx="10" fill="#e6f1e9"/>
+      <rect x="28" y="134" width="1024" height="64" rx="10" fill="#ffffff"/>
+      <rect x="28" y="205" width="1024" height="60" rx="10" fill="#e6f1e9"/>
+      <path d="M198 63 V127 M198 134 V198 M198 205 V265"/>
+    </g>
+    <g fill="#1c614c" font-size="18" font-weight="700">
+      <text x="44" y="102">Lecteur EL0</text>
+      <text x="44" y="162">Noyau</text>
+      <text x="44" y="183" fill="#465c55" font-size="15" font-weight="400">Ordonnanceur</text>
+      <text x="44" y="242">Écrivain EL0</text>
+    </g>
+    <g stroke="#c8d4c9" fill="#ffffff">
+      <rect x="213" y="71" width="140" height="48" rx="9"/>
+      <rect x="704" y="71" width="151" height="48" rx="9"/>
+      <rect x="911" y="71" width="132" height="48" rx="9"/>
+      <rect x="252" y="142" width="204" height="48" rx="9" fill="#f9ede4"/>
+      <rect x="574" y="142" width="185" height="48" rx="9" fill="#e6f1e9"/>
+      <rect x="804" y="142" width="185" height="48" rx="9" fill="#e6f1e9"/>
+      <rect x="477" y="212" width="161" height="46" rx="9"/>
+    </g>
+    <g fill="none" stroke="#1c614c" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)">
+      <path d="M283 120 V140"/>
+      <path d="M457 155 H467 V235 H475"/>
+      <path d="M603 211 V192"/>
+      <path d="M732 141 V121"/>
+      <path d="M839 120 V140"/>
+      <path d="M952 141 V121"/>
+      <path d="M198 279 H1043"/>
+    </g>
+    <g fill="#182b28" text-anchor="middle" font-size="17" font-weight="700">
+      <text x="283" y="92">Appelle read</text>
+      <text x="354" y="161">Lecteur bloqué</text>
+      <text x="557" y="231">Appelle write</text>
+      <text x="666" y="161">Réveille le lecteur</text>
+      <text x="780" y="92">Rejoue read</text>
+      <text x="896" y="161">Lit les octets</text>
+      <text x="977" y="92">Résultat</text>
+    </g>
+    <g fill="#465c55" text-anchor="middle" font-size="14">
+      <text x="283" y="110">svc #0</text>
+      <text x="354" y="180">Pipe vide, ELR − 4 octets</text>
+      <text x="557" y="249">Fournit les octets</text>
+      <text x="666" y="180">Le lecteur redevient prêt</text>
+      <text x="780" y="110">eret revient au svc</text>
+      <text x="896" y="180">Copie vers le lecteur</text>
+      <text x="977" y="110">Octets lus dans x0</text>
+    </g>
+    <path d="M364 103 H692" fill="none" stroke="#a44825" stroke-width="1.7" stroke-dasharray="5 5"/>
+    <text x="528" y="91" fill="#a44825" text-anchor="middle" font-size="15" font-weight="700">Lecteur en attente</text>
+    <text x="44" y="284" fill="#465c55" font-size="15" font-weight="700">Temps</text>
+  </g>
+</svg>
