@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+/results/*
+!/results/bench/
+/results/bench/*
+!/results/bench/2026-12-*.json
+/.venv/
+/build
+/kernel/target/

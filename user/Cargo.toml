@@ -1,0 +1,55 @@
+[package]
+name = "ivoire-user"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[lib]
+name = "libivoire"
+path = "src/lib.rs"
+
+[features]
+lab-shell-insecure = []
+test-rng = []
+ssh-admin = ["dep:sunset", "dep:getrandom", "dep:zeroize"]
+
+[[bin]]
+name = "sshd"
+required-features = ["ssh-admin"]
+
+[[bin]]
+name = "ssh_session"
+required-features = ["ssh-admin"]
+
+[[bin]]
+name = "sh"
+required-features = ["lab-shell-insecure"]
+
+[[bin]]
+name = "shd"
+required-features = ["lab-shell-insecure"]
+
+[[bin]]
+name = "rng_probe"
+required-features = ["test-rng"]
+
+[dependencies]
+sunset = { path = "../third_party/sunset", default-features = false, optional = true }
+getrandom = { version = "=0.4.3", default-features = false, optional = true }
+zeroize = { version = "=1.9.2", default-features = false, optional = true }
+miniz_oxide = { version = "=0.8.9", default-features = false }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+opt-level = "s"
+debug = false
+strip = "none"
+lto = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

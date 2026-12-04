@@ -1,0 +1,9 @@
+# The CI image `ivoire-ci` (Ubuntu 24.04, Rust 1.95.0, QEMU 11.1.2) lacked QEMU's user-mode network backend ("slirp"). This layer
+# rebuilds the pinned QEMU with it: the guest's network tests need `-netdev user`. Build from the repository root:
+#   docker build -t ivoire-ci:slirp -f tools/ci/Dockerfile.slirp tools/ci
+FROM ivoire-ci:latest
+RUN apt-get update && apt-get install -y --no-install-recommends libslirp-dev wget xz-utils ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN cd /tmp && wget -q https://download.qemu.org/qemu-11.1.2.tar.xz && tar xf qemu-11.1.2.tar.xz && cd qemu-11.1.2 \
+ && ./configure --target-list=aarch64-softmmu --enable-slirp --disable-docs --disable-werror --disable-user --disable-gtk --disable-sdl --disable-vnc \
+ && make -j"$(nproc)" && make install && cd / && rm -rf /tmp/qemu-11.1.2*
+RUN qemu-system-aarch64 --version | head -1 && qemu-system-aarch64 -machine virt -netdev help | grep -q user

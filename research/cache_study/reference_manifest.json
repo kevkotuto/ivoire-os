@@ -1,0 +1,109 @@
+{
+  "generator_version": 1,
+  "traces": [
+    {
+      "name": "sequential",
+      "workload": "sequential",
+      "seed": null,
+      "references": 20000,
+      "distinct_pages": 20000,
+      "sha256": "9f9b293cb7c2f95697d757b44ef7f4b2047ee102b065e9a5b52a9df53d219e7c"
+    },
+    {
+      "name": "hotset",
+      "workload": "hotset",
+      "seed": null,
+      "references": 20000,
+      "distinct_pages": 64,
+      "sha256": "a9d9c4cd35457252a9ab9b37f84cd03baabb7ba5b0316afd7de7b8b8fb3bc3c6"
+    },
+    {
+      "name": "mixed",
+      "workload": "mixed",
+      "seed": null,
+      "references": 20000,
+      "distinct_pages": 16032,
+      "sha256": "1cd08873cb663be6649ddb1dc3cb419796818195d727df02f3b104d9f62c9c20"
+    },
+    {
+      "name": "phases-seed-0",
+      "workload": "phases",
+      "seed": 0,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "0303d3138c700740fae26aa30525c599970268b8d73853fd6149e4801d1132a7"
+    },
+    {
+      "name": "phases-seed-1",
+      "workload": "phases",
+      "seed": 1,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "613072c019e2f926ae6c3c447cec7c25f9ce19eb9543155a0e22056a6ad1c413"
+    },
+    {
+      "name": "phases-seed-2",
+      "workload": "phases",
+      "seed": 2,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "930dd53f6cdd5c347a712699f27dc4b703d26a52bbc3f23a30a0ad72e8a1410a"
+    },
+    {
+      "name": "phases-seed-3",
+      "workload": "phases",
+      "seed": 3,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "8b41d55ed85cfb2561b35df89ea33a4c3c5dc9c2638d08d7db0363af64e0b895"
+    },
+    {
+      "name": "phases-seed-4",
+      "workload": "phases",
+      "seed": 4,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "0ac18efdc04d45b787735b9756a1f67db21f3154191be0d8b61944a5e3cebf7e"
+    },
+    {
+      "name": "uniform-seed-0",
+      "workload": "uniform",
+      "seed": 0,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "644afd9d6572eced0e848328b27e13d6bd23f34f609b5bb13ef120a53d5e909b"
+    },
+    {
+      "name": "uniform-seed-1",
+      "workload": "uniform",
+      "seed": 1,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "d324c4c17a6fdeb31dbe659488a408ec67985d3298564fd7f7e855532adbef23"
+    },
+    {
+      "name": "uniform-seed-2",
+      "workload": "uniform",
+      "seed": 2,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "96c2b8ffdb8f20aeb51fd5c906f98782c825c79dcae10865b1923901603605b0"
+    },
+    {
+      "name": "uniform-seed-3",
+      "workload": "uniform",
+      "seed": 3,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "8409c5f6c6305b01e77e186757bc8078d90495b90311ffd3e8be6e695d6b2b4c"
+    },
+    {
+      "name": "uniform-seed-4",
+      "workload": "uniform",
+      "seed": 4,
+      "references": 20000,
+      "distinct_pages": 512,
+      "sha256": "393107482d31292fdcdc469a4d95685eda4b2ee69e287cb0a7c1686b03088ff8"
+    }
+  ]
+}

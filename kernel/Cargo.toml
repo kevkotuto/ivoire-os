@@ -1,0 +1,98 @@
+[package]
+name = "ivoire-kernel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+default-run = "ivoire-kernel"
+
+[[bin]]
+name = "ivoire-pi4"
+path = "src/platform/raspi4/main.rs"
+required-features = ["raspi4"]
+
+[features]
+raspi4 = []
+pi4-desktop = ["raspi4"]
+pi4-bench = ["pi4-desktop"]
+pi4-usb = ["raspi4"]
+pi4-bureau = ["pi4-desktop", "pi4-usb"]
+local-input = ["server"]
+desktop = ["local-input"]
+desktop-hidpi = ["desktop"]
+desktop-session = ["desktop", "dep:hmac", "dep:sha2", "dep:subtle", "dep:zeroize"]
+poison-bss = []
+missing-bss-clear = []
+test-panic = []
+test-trap = []
+test-fault-write-text = []
+test-fault-write-rodata = []
+test-fault-exec-data = []
+test-fault-wxn-exec = []
+test-fault-unmapped = []
+test-fault-null = []
+missing-mmu-enable = []
+witness-rodata-rw = []
+test-stack-overflow = []
+test-double-fault = []
+test-exception-stack-overflow = []
+missing-irq-mask = []
+missing-timer-enable = []
+missing-gic-enable = []
+test-fiq = []
+missing-dtb-map = []
+# Real-silicon profile (HVF only emulates GICv3): skip the GICv2 interrupt phase.
+no-irq = []
+# Server mode: after the boot checks, start the network thread and /bin/init, and keep running (no self-tests).
+server = []
+lab-shell-insecure = ["server"]
+ssh-admin = ["server"]
+lab-volume = ["server"]
+lab-volume-write = ["lab-volume"]
+test-persist-cut = ["server"]
+test-rng = ["server"]
+test-mutex-relock = []
+test-thread-stack-overflow = []
+missing-vmm-guard = []
+test-fault-stack-guard = []
+test-fault-stack-top-guard = []
+missing-heap-poison = []
+missing-heap-double-free-check = []
+test-fault-write-dtb = []
+test-fault-past-dtb = []
+test-fault-low-identity = []
+missing-ttbr0-disable = []
+missing-pmm-poison = []
+missing-double-free-check = []
+
+[dependencies]
+# The IP stack: pinned and vendored (`vendor/`), built without defaults: Ethernet + IPv4 + TCP/UDP/ICMP sockets over the heap.
+smoltcp = { version = "=0.12.0", default-features = false, features = ["medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp", "alloc"] }
+hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"], optional = true }
+sha2 = { version = "=0.11.3", default-features = false, features = ["zeroize"], optional = true }
+subtle = { version = "=2.6.1", default-features = false, optional = true }
+zeroize = { version = "=1.9.2", default-features = false, optional = true }
+
+[profile.dev]
+panic = "abort"
+lto = false
+
+[profile.release]
+panic = "abort"
+lto = false
+codegen-units = 1
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# The kernel stays unoptimised in debug (the stack-guard scenarios depend on the code the compiler emits), but the IP stack is
+# built optimised: unoptimised smoltcp alone is most of a mebibyte and the debug image must fit the 2 MiB image window.
+[profile.dev.package.smoltcp]
+opt-level = 2
+
+# Password hashing is intentional work even in desktop debug builds.
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.hmac]
+opt-level = 2

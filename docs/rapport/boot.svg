@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 316" width="1080" height="316" role="img" aria-labelledby="title desc" xml:lang="fr">
+<title id="title">Trois chemins de démarrage</title>
+<desc id="desc">Sur QEMU virt, l’entrée ARM64 prépare EL1 et établit la mémoire virtuelle avant de lancer les profils serveur ou bureau. Le modèle Raspberry Pi 4 a un point d’entrée ARM64 distinct et partage le rendu du bureau. Les deux cibles PC partagent l’entrée Multiboot puis prennent des chemins de pagination différents. Les profils expérimentaux x86-64 peuvent exécuter un PE ou un Mach-O autonome en CPL3.</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1c614c"/></marker>
+<marker id="alert" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a44825"/></marker>
+</defs>
+<g font-family="DejaVu Sans, Arial, sans-serif">
+<rect x="1" y="1" width="1078" height="314" rx="18" fill="#f8faf5" stroke="#c8d4c9"/>
+<rect x="28" y="22" width="5" height="27" rx="2" fill="#1c614c" stroke="#1c614c"/>
+<text x="46" y="44" fill="#182b28" text-anchor="start" font-size="26" font-weight="700">Trois chemins de démarrage</text>
+<rect x="27" y="69" width="155" height="58" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="104.5" y="104.0" fill="#1c614c" text-anchor="middle" font-size="18" font-weight="700">ARM64 virt</text>
+<rect x="27" y="143" width="155" height="58" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="104.5" y="178.0" fill="#1c614c" text-anchor="middle" font-size="18" font-weight="700">Pi 4 émulé</text>
+<rect x="27" y="217" width="155" height="58" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="104.5" y="252.0" fill="#1c614c" text-anchor="middle" font-size="18" font-weight="700">PC émulé</text>
+<rect x="215" y="69" width="222" height="58" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="326.0" y="95.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Entrée ARM64</text>
+<text x="326.0" y="116.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Initialisation EL1</text>
+<rect x="478" y="69" width="221" height="58" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="588.5" y="95.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">MMU et noyau Rust</text>
+<text x="588.5" y="116.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Moitié haute et services</text>
+<rect x="740" y="69" width="311" height="58" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="895.5" y="95.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Serveur ou bureau</text>
+<text x="895.5" y="116.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Profils distincts sur QEMU virt</text>
+<rect x="215" y="143" width="222" height="58" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="326.0" y="169.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Firmware ou QEMU</text>
+<text x="326.0" y="190.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Image ARM64 dédiée</text>
+<rect x="478" y="143" width="221" height="58" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="588.5" y="169.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Entrée Pi à EL1</text>
+<text x="588.5" y="190.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Série et pilotes de carte</text>
+<rect x="740" y="143" width="311" height="58" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="895.5" y="169.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Framebuffer et bureau</text>
+<text x="895.5" y="190.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Rendu partagé avec virt</text>
+<rect x="215" y="217" width="222" height="58" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="326.0" y="243.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Multiboot 1</text>
+<text x="326.0" y="264.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Entrée commune 32 bits</text>
+<rect x="478" y="217" width="221" height="58" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="588.5" y="243.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">x86 PAE / x86-64</text>
+<text x="588.5" y="264.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Mode long sur x86-64</text>
+<rect x="740" y="217" width="311" height="58" rx="10" fill="#f9ede4" stroke="#c8d4c9"/>
+<text x="895.5" y="243.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Contrôles mémoire</text>
+<text x="895.5" y="264.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">CPL3 PE ou Mach-O sur x86-64¹</text>
+<path d="M185 98 L209 98" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M440 98 L472 98" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M702 98 L734 98" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M185 172 L209 172" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M440 172 L472 172" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M702 172 L734 172" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M185 246 L209 246" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M440 246 L472 246" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M702 246 L734 246" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="29" y="297" fill="#465c55" text-anchor="start" font-size="14" font-weight="400">¹ Les profils expérimentaux CPL3 démarrent un seul exécutable par lancement.</text>
+</g>
+</svg>

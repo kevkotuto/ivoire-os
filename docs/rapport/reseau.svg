@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 320" width="1080" height="320" role="img" aria-labelledby="title desc" xml:lang="fr">
+<title id="title">Le trajet d’un écho TCP sur le serveur ARM64</title>
+<desc id="desc">Le pilote virtio-net reçoit une trame dans la file RX. L’interruption GICv2 réveille netd. Dans son propre contexte, netd traite au plus 16 trames par passe et fait avancer les sockets TCP smoltcp. Le service d’écho s’exécute en EL0 et renvoie les octets sur le socket. La pile les remet à la file TX. Le minuteur reste disponible pour les échéances et le secours.</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1c614c"/></marker>
+<marker id="alert" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a44825"/></marker>
+</defs>
+<g font-family="DejaVu Sans, Arial, sans-serif">
+<rect x="1" y="1" width="1078" height="318" rx="18" fill="#f8faf5" stroke="#c8d4c9"/>
+<rect x="28" y="22" width="5" height="27" rx="2" fill="#1c614c" stroke="#1c614c"/>
+<text x="46" y="44" fill="#182b28" text-anchor="start" font-size="26" font-weight="700">Le trajet d’un écho TCP sur le serveur ARM64</text>
+<rect x="29" y="82" width="179" height="61" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="118.5" y="109.5" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Réception RX</text>
+<text x="118.5" y="130.5" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">File virtio-net</text>
+<rect x="239" y="82" width="179" height="61" rx="10" fill="#f9ede4" stroke="#c8d4c9"/>
+<text x="328.5" y="109.5" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">IRQ GICv2</text>
+<text x="328.5" y="130.5" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Acquitte et réveille</text>
+<rect x="449" y="82" width="179" height="61" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="538.5" y="109.5" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Tâche netd</text>
+<text x="538.5" y="130.5" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">16 trames par passe</text>
+<rect x="659" y="82" width="179" height="61" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="748.5" y="109.5" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Pile TCP</text>
+<text x="748.5" y="130.5" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">smoltcp et sockets</text>
+<rect x="869" y="82" width="180" height="61" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="959.0" y="109.5" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Écho en EL0</text>
+<text x="959.0" y="130.5" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Lit les octets</text>
+<path d="M210 112 L235 112" fill="none" stroke="#a44825" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#alert)" stroke-dasharray="5 5"/>
+<path d="M420 112 L445 112" fill="none" stroke="#a44825" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#alert)" stroke-dasharray="5 5"/>
+<path d="M630 112 L655 112" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M840 112 L865 112" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="869" y="196" width="180" height="61" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="959.0" y="223.5" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Écho en EL0</text>
+<text x="959.0" y="244.5" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Écrit les mêmes octets</text>
+<rect x="659" y="196" width="179" height="61" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="748.5" y="223.5" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Pile TCP</text>
+<text x="748.5" y="244.5" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Prépare la réponse</text>
+<rect x="449" y="196" width="179" height="61" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="538.5" y="223.5" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Émission TX</text>
+<text x="538.5" y="244.5" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">File virtio-net</text>
+<path d="M118 146 V166 H520 V148" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="142" y="185" fill="#1c614c" font-size="14" font-weight="700">Trames lues dans la file RX</text>
+<path d="M959 146 L959 191" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M866 226 L841 226" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M656 226 L631 226" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="29" y="196" width="380" height="61" rx="10" fill="#f8faf5" stroke="#c8d4c9"/>
+<text x="48" y="220" fill="#1c614c" text-anchor="start" font-size="16" font-weight="700">Minuteur</text>
+<text x="48" y="242" fill="#465c55" text-anchor="start" font-size="15" font-weight="400">Échéances TCP et réveil de secours</text>
+<path d="M410 220 H430 V188 H555 V149" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="5 5"/>
+<text x="29" y="291" fill="#465c55" text-anchor="start" font-size="15" font-weight="400">Le signal IRQ (en pointillé orange) réveille netd sans déplacer de trame.</text>
+</g>
+</svg>

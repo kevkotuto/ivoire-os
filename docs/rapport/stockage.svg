@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 322" width="1080" height="322" role="img" aria-labelledby="title desc" xml:lang="fr">
+<title id="title">Une synchronisation du volume natif</title>
+<desc id="desc">Deux emplacements alternent. Pour passer de la génération N à N plus un, le noyau écrit l’image dans l’emplacement ancien et vide le cache disque. Il écrit ensuite le superbloc contenant la génération et les CRC, puis vide de nouveau le cache avant de confirmer. Au redémarrage, il choisit la génération la plus récente dont le superbloc et l’image sont valides. L’autre génération reste disponible si la nouvelle copie est incomplète.</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1c614c"/></marker>
+<marker id="alert" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a44825"/></marker>
+</defs>
+<g font-family="DejaVu Sans, Arial, sans-serif">
+<rect x="1" y="1" width="1078" height="320" rx="18" fill="#f8faf5" stroke="#c8d4c9"/>
+<rect x="28" y="22" width="5" height="27" rx="2" fill="#1c614c" stroke="#1c614c"/>
+<text x="46" y="44" fill="#182b28" text-anchor="start" font-size="26" font-weight="700">Une synchronisation du volume natif</text>
+<rect x="28" y="71" width="291" height="180" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="46" y="99" fill="#1c614c" text-anchor="start" font-size="19" font-weight="700">Deux emplacements</text>
+<rect x="46" y="113" width="254" height="54" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="173.0" y="137.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">A · Génération N</text>
+<text x="173.0" y="158.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Copie valide conservée</text>
+<rect x="46" y="181" width="254" height="54" rx="10" fill="#f9ede4" stroke="#c8d4c9"/>
+<text x="173.0" y="205.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">B · Génération N−1</text>
+<text x="173.0" y="226.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Zone réutilisée pour N+1</text>
+<path d="M321 207 L350 207" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="354" y="71" width="697" height="180" rx="10" fill="#ffffff" stroke="#c8d4c9"/>
+<text x="374" y="99" fill="#1c614c" text-anchor="start" font-size="19" font-weight="700">Écriture de N+1 dans B</text>
+<rect x="372" y="156" width="149" height="68" rx="10" fill="#f8faf5" stroke="#c8d4c9"/>
+<text x="446.5" y="187.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Image</text>
+<text x="446.5" y="208.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Écriture des blocs</text>
+<rect x="537" y="156" width="143" height="68" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="608.5" y="187.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Flush</text>
+<text x="608.5" y="208.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Image durable</text>
+<rect x="696" y="156" width="163" height="68" rx="10" fill="#f8faf5" stroke="#c8d4c9"/>
+<text x="777.5" y="187.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Superbloc</text>
+<text x="777.5" y="208.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Génération et CRC</text>
+<rect x="875" y="156" width="160" height="68" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="955.0" y="187.0" fill="#182b28" text-anchor="middle" font-size="18" font-weight="700">Flush final</text>
+<text x="955.0" y="208.0" fill="#465c55" text-anchor="middle" font-size="14" font-weight="400">Succès confirmé</text>
+<path d="M524 191 L533 191" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M683 191 L692 191" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M862 191 L871 191" fill="none" stroke="#1c614c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M609 155 V127 H775 V153" fill="none" stroke="#a44825" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#alert)"/>
+<text x="693" y="119" fill="#a44825" text-anchor="middle" font-size="14" font-weight="700">Scellement après durabilité des blocs</text>
+<rect x="28" y="267" width="1023" height="35" rx="10" fill="#e6f1e9" stroke="#c8d4c9"/>
+<text x="45" y="289" fill="#1c614c" text-anchor="start" font-size="15" font-weight="700">À la reprise, Ivoire OS retient la génération la plus récente dont le superbloc et l’image passent les contrôles.</text>
+</g>
+</svg>

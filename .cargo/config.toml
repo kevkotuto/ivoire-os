@@ -1,0 +1,7 @@
+# Dependencies of the kernel are vendored (`vendor/`, produced by `cargo vendor --manifest-path kernel/Cargo.toml vendor`) and
+# built offline: nothing is fetched at build time and every build sees the same sources (`--locked` pins the versions).
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
