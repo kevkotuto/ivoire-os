@@ -1,6 +1,6 @@
 # Ivoire OS
 
-Ivoire OS est un système d’exploitation indépendant dont le noyau est écrit en Rust. Il réunit un serveur et un bureau ARM64 autour du même noyau, avec des ports PC x86 et x86-64.
+**Ivoire OS repose sur son propre noyau, développé spécifiquement pour le projet, sans prendre pour base un noyau existant comme Linux, XNU (macOS) ou Windows NT.** Écrit principalement en Rust, avec de l’assembleur pour le démarrage et les transitions du processeur, ce noyau fournit sa propre gestion de la mémoire, son ordonnanceur et ses appels système. Il est commun au serveur et au bureau ARM64. Le projet développe également des ports PC x86 et x86-64. [Sources du noyau](kernel/src)
 
 ## 1. Les atouts d’Ivoire OS
 
