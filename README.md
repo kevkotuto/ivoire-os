@@ -1,26 +1,19 @@
 # Ivoire OS
 
-**Rapport technique · 4 décembre 2026**
+Ivoire OS est un système d’exploitation indépendant dont le noyau est écrit en Rust. Il réunit un serveur et un bureau ARM64 autour du même noyau, avec des ports PC x86 et x86-64.
 
-Un noyau indépendant en Rust, un serveur expérimental et un premier bureau ARM64 pour explorer les besoins des postes de travail en Côte d’Ivoire.
+## 1. Les atouts d’Ivoire OS
 
-[Lire ou imprimer le rapport en huit pages (PDF)](docs/rapport/ivoire-os.pdf)
-
-## 1. Que fait le noyau quand Ivoire OS démarre ?
-
-Sur ARM64, le premier programme utilisateur s’appelle `init`. Au démarrage du serveur, le noyau lui donne quatre choses : une console pour écrire, le droit d’utiliser le réseau, le droit de lancer des processus et un accès au dossier racine. `init` s’en sert pour ouvrir `bin/echod` et lancer le service d’écho. Il transmet au service la console, le réseau et le droit de lancer un enfant. Il garde pour lui l’accès aux fichiers. **Le noyau vérifie ces droits** chaque fois que le service demande à utiliser l’un de ces objets. [Ce que le noyau donne à init](kernel/src/server.rs) · [Ce qu’init transmet à echod](user/src/bin/init.rs)
-
-Le profil bureau reprend ce socle et ajoute une tâche noyau qui reçoit le clavier et la souris, gère la session et dessine le Dock. Après la connexion, Classeur permet d’ouvrir un dossier et de restaurer un fichier du Bac. La capture vient du framebuffer, la zone de mémoire où Ivoire OS dessine l’image. [Parcours testé dans QEMU](tests/test_desktop_session.py)
+- **Des droits précis pour chaque service.** Le serveur d’écho peut recevoir et renvoyer des messages. Au démarrage, il reçoit une capacité réseau, tandis que `init` garde l’accès à la racine des fichiers. Cette répartition se lit dans le code et le noyau la fait respecter à chaque accès. [Droits transmis par init](user/src/bin/init.rs) · [Contrôle dans le noyau](kernel/src/caps.rs)
+- **Une reprise après coupure éprouvée.** Le stockage natif conserve deux générations du volume. Lors de cinq arrêts forcés à des étapes différentes d’une sauvegarde, le noyau a retrouvé une génération complète au redémarrage. [Essais de coupure](tests/test_persist_cut.py)
+- **Une réponse réseau plus rapide après une pause.** Sur la même VM ARM64, pour un écho TCP de 32 octets après 25 ms de repos, le réveil par interruption a ramené le délai au 95ᵉ percentile de **19,09 à 4,20 ms**, sur 320 mesures par version d’Ivoire OS. [Mesures avant et après](results/bench/2026-12-01-premier-paquet.json)
+- **Un bureau bilingue qui retrouve les fichiers et les restaure.** Depuis le Dock, on peut taper `telechargements` pour retrouver `Téléchargements`, ou remettre un fichier du Bac à sa place après avoir redémarré. Ces fonctions tournent dans la VM ARM64, avec une session locale en français ou en anglais. [Recherche de fichiers](kernel/src/desktop_files.rs) · [Parcours du bureau testé dans QEMU](tests/test_desktop_session.py)
 
 ![Bureau ARM64 d’Ivoire OS, avec le Dock et ses quatre icônes en bas de l’écran.](docs/rapport/bureau.png)
 
-| Cible | Résultat atteint | Validation qui reste à faire |
-|---|---|---|
-| ARM64, machine virtuelle | Serveur TCP, processus isolés, stockage persistant et bureau avec connexion locale | Charge prolongée représentative et durcissement pour l’exploitation |
-| PC x86 et x86-64 | Démarrage, protections mémoire et détection Ethernet PCI sur les deux architectures | Pilote réseau actif et services du noyau commun |
-| Raspberry Pi 4 B | Démarrage, framebuffer et premières entrées USB sur la carte émulée | Démarrage sur carte physique, ports USB-A et stockage |
+**Du matériel virtuel aux applications.** Le noyau démarre sur les PC émulés 32 et 64 bits, où le banc contrôle les protections mémoire et la détection de la carte Ethernet. Sur le Raspberry Pi 4 B émulé, Ivoire OS affiche aussi son bureau et reçoit les premières entrées USB. [Protections PC](docs/superpowers/specs/2026-12-01-pc-demarrage-protections.md) · [Port Raspberry Pi](kernel/src/platform/raspi4)
 
-Le projet vise à terme un usage administratif. Les résultats de ce rapport proviennent de prototypes, de modèles et de machines virtuelles. Les essais sur un parc réel, l’audit de sécurité indépendant et la qualification de déploiement restent ouverts.
+[Lire ou imprimer le rapport technique du 4 décembre 2026 en huit pages (PDF)](docs/rapport/ivoire-os.pdf)
 
 ## 2. Quatre noyaux, quatre points de départ
 
@@ -143,4 +136,4 @@ python3 -m unittest tests.test_server_net_irq tests.test_persist_cut -v
 
 **Autres limites du noyau.** Les cœurs secondaires ARM64 démarrent et reçoivent des interruptions inter-cœurs. L’ordonnancement général d’applications sur plusieurs cœurs reste en chantier. Dans les VM gérées, le lanceur désactive la fusion des pages et propose des écritures privées. L’isolation des canaux auxiliaires matériels reste à évaluer. [Essais multicœurs](tests/test_smp.py) · [Isolation des VM](tests/test_vm_isolation.py)
 
-**Prochaines preuves attendues.** Sur PC, isoler deux programmes dans un même démarrage et émettre une première trame Ethernet. Sur Pi 4 B, valider écran, clavier, souris et stockage sur la carte physique. Pour le bureau et le serveur, éprouver les mises à jour et la récupération, élargir le stockage et mesurer la latence sous charge sur du matériel représentatif. Aucun classement de performances face à macOS, Windows ou Linux ne découle des essais actuels. [Banc PC](tools/x86.py) · [Profil Raspberry Pi](tools/raspi4.py) · [Tests disponibles](tests)
+**Prochaines preuves attendues.** Le projet vise les postes de travail de l’administration ivoirienne. La qualification pour le déploiement comprend notamment un audit de sécurité indépendant. Sur PC, isoler deux programmes dans un même démarrage et émettre une première trame Ethernet. Sur Pi 4 B, valider écran, clavier, souris et stockage sur la carte physique. Pour le bureau et le serveur, éprouver les mises à jour et la récupération, élargir le stockage et mesurer la latence sous charge sur du matériel représentatif. Aucun classement de performances face à macOS, Windows ou Linux ne découle des essais actuels. [Banc PC](tools/x86.py) · [Profil Raspberry Pi](tools/raspi4.py) · [Tests disponibles](tests)
