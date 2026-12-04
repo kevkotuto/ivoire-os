@@ -309,6 +309,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom",
  "miniz_oxide",
+ "nanojson",
  "sunset",
  "zeroize",
 ]
@@ -333,6 +334,12 @@ checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
 dependencies = [
  "adler2",
 ]
+
+[[package]]
+name = "nanojson"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20c42a3bf42df2a8882449b5f00aefaf9cb9be633a37a7b5dac824c1281931d6"
 
 [[package]]
 name = "poly1305"

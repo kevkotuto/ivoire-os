@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ivOS · Fenêtres et onglets</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;color:#25243a;background:#f7f6f2;font:16px/1.45 "Helvetica Neue",Arial,sans-serif}main{max-width:1250px;margin:auto;padding:25px clamp(10px,4vw,55px)}header,.line,.titles,.buttons,.tabs,.appdock{display:flex;align-items:center}header{justify-content:space-between;border-bottom:1px solid #d8d6cf;padding-bottom:14px}header b{font-size:23px;letter-spacing:-.06em}a{color:inherit}h1{font-size:clamp(32px,5vw,60px);letter-spacing:-.065em;margin:24px 0 4px;line-height:1.1}p{margin:0 0 18px;color:#575365}button{color:inherit;font:inherit;cursor:pointer;border:0;background:none;border-radius:8px}button:focus-visible{outline:2px solid #6959ab;outline-offset:2px}
+.stage{height:clamp(480px,63vh,650px);position:relative;overflow:hidden;isolation:isolate;border-radius:20px;background:linear-gradient(147deg,#424d94,#8b84b7 50%,#d8abbb 79%,#c5cbe7)}.stage::before{content:"";position:absolute;inset:56% -15% -62%;border-radius:50%;background:#cabedc;transform:rotate(-17deg);z-index:-1}
+.win{container-type:inline-size;position:absolute;left:13%;top:9%;width:74%;height:72%;min-width:0;display:flex;flex-direction:column;background:#fffcfc;border:1px solid #ffffffb8;border-radius:16px;transition:left .24s,top .24s,width .24s,height .24s,transform .2s,opacity .16s;box-shadow:0 10px 28px #22234322}.win[data-layout="max"]{inset:1%;width:98%;height:98%}.win[data-layout^="tile"]{top:1%;width:49%;left:1%;height:98%}.win[data-layout$="right"]{left:50%}.win[data-layout*="upper"],.win[data-layout*="lower"]{height:49%}.win[data-layout*="lower"]{top:50%}.win.away{transform:translateY(65%) scale(.35);opacity:0;pointer-events:none}.titles{display:flex;align-items:center;justify-content:flex-end;min-height:42px;padding:6px 14px;gap:14px}
+.title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font-size:14px;font-weight:550}
+.buttons{flex:none;gap:2px}
+.win[data-layout=max] .buttons{order:-1;margin-right:auto}
+.win:not([data-layout=max]) .buttons{position:absolute;right:calc(100% + 9px);top:50%;transform:translateY(-50%);flex-direction:column;padding:5px 3px;background:#fffefbea;border:1px solid #ffffffa6;border-radius:22px}
+.win[data-layout$=left]{padding-left:46px}
+.win[data-layout$=left] .buttons{right:auto;left:5px}
+.control{position:relative;display:grid;place-items:center;width:36px;height:32px;padding:0;background:transparent;color:#101010;border:0}
+.control svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
+.control svg,.control svg path,.control svg g{transform-box:fill-box;transform-origin:center;transition:transform 190ms cubic-bezier(.2,.72,.25,1)}
+.control:focus-visible{outline:1px dashed #151515;outline-offset:-2px;border-radius:50%}
+.control[data-act=max]:is(:hover,:focus-visible) .ne{transform:translate(1.9px,-1.9px)}
+.control[data-act=max]:is(:hover,:focus-visible) .sw{transform:translate(-1.9px,1.9px)}
+.win[data-layout=max] .control[data-act=max] .head{transform:rotate(180deg)}
+.win[data-layout=max] .control[data-act=max]:is(:hover,:focus-visible) .ne{transform:translate(-1px,1px)}
+.win[data-layout=max] .control[data-act=max]:is(:hover,:focus-visible) .sw{transform:translate(1px,-1px)}
+.control[data-act=min]:is(:hover,:focus-visible) svg{transform:translateY(2px) scaleX(.88)}
+.control[data-act=close]:is(:hover,:focus-visible) svg{transform:rotate(90deg)}
+.control[data-act=arrange]:is(:hover,:focus-visible) .divider{transform:translateX(1.5px)}
+
+.menus{display:flex;gap:4px;padding:0 10px 5px;font-size:13px}.menus button:hover,.new:hover{background:#eceaf1}.tabs{padding:5px 10px;gap:5px;background:#f0eef5;border-block:1px solid #dfdce7;overflow-x:auto}.tab{display:flex;gap:5px;align-items:center;background:transparent;border-radius:8px;font-size:13px;white-space:nowrap}.tab.active{background:white}.tab button,.new{padding:4px 7px}.tab .x{font-size:11px;padding-inline:4px;color:#676376}.new{font-size:19px;line-height:1}.content{overflow:auto;padding:clamp(12px,3vw,28px)}.content h2{margin:0 0 15px;letter-spacing:-.045em}.files{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(95px,1fr))}.entry{background:#f5f4f7;border-radius:10px;padding:12px;font-size:13px}.entry i{display:block;width:23px;height:16px;margin:7px 0 9px;background:#e8b65e;border-radius:2px 4px 4px 4px;border-top:3px solid #c49344}
+.pop{position:absolute;z-index:5;background:#fffefa;border:1px solid #d7d2e1;border-radius:12px;padding:6px;box-shadow:0 5px 16px #30264418;max-height:76%;overflow:auto;max-width:95%}.pop button{display:block;text-align:left;width:100%;padding:7px 10px;font-size:13px}.pop button:hover{background:#eeebf6}.pop strong{display:block;padding:5px 10px;color:#746b7d;font-size:11px}.pop.layouts{display:grid;grid-template-columns:1fr 1fr;gap:2px}.layouts button::before{content:"";display:inline-block;width:16px;height:12px;border:1px solid #584c75;border-radius:3px;margin-right:5px;vertical-align:middle;background:linear-gradient(90deg,#afa2ce 50%,transparent 50%)}.layouts button:nth-child(even)::before{transform:scaleX(-1)}
+.edge{position:absolute;bottom:0;height:9px;z-index:7}.edge.apps{left:23%;width:40%}.edge.system{right:0;width:32%}.appdock{position:absolute;bottom:8px;z-index:8;border:1px solid #ffffffbb;background:#f6f3ffe8;transition:transform .22s,opacity .18s;border-radius:14px;padding:5px 10px;gap:9px}.appdock{left:44%;transform:translateX(-50%)}.appdock button{display:flex;align-items:center;gap:6px;font-size:13px}.appdock img{width:28px;height:28px}.stage.open .appdock:not(.revealed):not(:focus-within){transform:translate(-50%,130%);visibility:hidden}.edge:focus-visible{outline:2px solid white}
+@media(max-width:600px){.win{left:43px;width:calc(97% - 43px)}.control{width:25px}.buttons{gap:2px}.appdock{left:28%}.stage{height:465px}}
+@container (max-width:320px){.titles{padding-inline:5px;gap:1px}.buttons{gap:0}.control{width:23px}.control svg{width:16px}.title{font-size:11px}}
+/* In immersive mode the application owns the entire stage; its menu overlays the content. */
+.stage:fullscreen,.stage.immersive{border-radius:0}
+.stage:fullscreen{width:100vw;height:100vh;max-height:none}
+.stage.immersive .win{inset:0;width:100%;height:100%;padding:0;border:0;border-radius:0}
+.stage.immersive .top-ui{position:absolute;z-index:3;inset:0 0 auto;background:#26242d;color:#fff;transform:translateY(-101%);transition:transform .16s ease-out}
+.stage.immersive.show-top .top-ui,.stage.immersive .top-ui:focus-within{transform:translateY(0)}
+.stage.immersive .titles{min-height:35px;padding:3px 12px;align-items:center}
+.stage.immersive .buttons{position:static;order:-1;flex-direction:row;transform:none;margin-right:auto;border:none;background:transparent;padding:0}
+.stage.immersive .control{color:#fff}
+.stage.immersive .control:focus-visible{outline-color:white}
+.stage.immersive .menus{position:absolute;top:5px;left:175px;padding:0}
+.stage.immersive .menus button:hover{background:#45424d}
+.stage.immersive .tabs{color:#292732}
+.stage.immersive .content{height:100%}
+.top-edge{display:none;position:absolute;inset:0 0 auto;height:6px;z-index:4;background:transparent;border:0;border-radius:0}
+.stage.immersive .top-edge{display:block}
+@media(max-width:600px){.stage.immersive .menus{left:116px}}
+/* Reuse the title row for navigation. Only narrow windows need a separate tab row. */
+.stage:not(.immersive) .top-ui{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"menu tabs title";min-height:47px;padding:4px 12px;gap:8px;border-bottom:1px solid #e7e3eb}
+.stage:not(.immersive) .titles{display:contents}
+.stage:not(.immersive) .title{grid-area:title;max-width:18ch}
+.stage:not(.immersive) .menus{grid-area:menu;padding:0}
+.stage:not(.immersive) .tabs{grid-area:tabs;min-width:0;background:transparent;border:0;padding:3px}
+.stage:not(.immersive) .tab{background:#eeecf4}
+.stage:not(.immersive) .tab.active{background:#e4dff0}
+.stage:not(.immersive) .win[data-layout=max] .top-ui{grid-template-columns:auto auto minmax(0,1fr) auto;grid-template-areas:"buttons menu tabs title"}
+.stage:not(.immersive) .win[data-layout=max] .buttons{grid-area:buttons}
+@container(max-width:580px){
+ .stage:not(.immersive) .top-ui{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"menu title" "tabs tabs";gap:2px 4px}
+ .stage:not(.immersive) .win[data-layout=max] .top-ui{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"buttons menu title" "tabs tabs tabs"}
+}
+@media(prefers-reduced-motion:reduce){*,*::before{transition:none!important}}
+</style><link rel="stylesheet" href="capsule.css">
+<main><header><b>ivOS</b><a href="systeme/index.html">Galerie des icônes</a></header><h1>Fenêtres et onglets</h1><p>Dans le menu Fenêtre, choisissez Plein écran. Ramenez le pointeur en haut pour retrouver les menus et les onglets.</p>
+<section class="stage open" aria-label="Bureau interactif"><article class="win" aria-label="Fenêtre Fichiers" tabindex="-1"><div class="top-ui"><div class="titles"><span class="title" title="Fichiers">Fichiers</span><div class="buttons" role="group" aria-label="Commandes de fenêtre"></div></div><nav class="menus"><button>Fichier</button><button>Fenêtre</button></nav><div class="tabs"></div></div><section class="content"><h2></h2><div class="files"></div></section></article><div class="pop" hidden></div><button class="top-edge" aria-label="Afficher les menus et les onglets"></button>
+<button class="edge apps" aria-label="Afficher le dock des applications"></button><button class="edge system" aria-label="Afficher le dock système"></button>
+<div class="appdock"><button title="Ouvrir Fichiers"><img src="lagune/fichiers.svg" alt="">Fichiers</button></div>
+<div class="iv-tray"></div></section></main>
+<script>
+const $=s=>document.querySelector(s), stage=$('.stage'), win=$('.win'), pop=$('.pop');
+const icons={
+ arrange:'<rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path class="divider" d="M8 4v12"/>',
+ min:'<path d="M4 12h12"/>',
+ max:'<g class="ne"><path class="head" d="M10.8 9.2 16 4m-4.8 0H16v4.8"/></g><g class="sw"><path class="head" d="M9.2 10.8 4 16m0-4.8V16h4.8"/></g>',
+ close:'<path d="m5 5 10 10m0-10L5 15"/>'};
+const names={arrange:'Organiser',min:'Réduire au dock',max:'Agrandir',close:'Fermer'};
+const locations={'Accueil':['Documents','Images','Téléchargements'],'Documents':[],'Images':[],'Téléchargements':[]};
+let tabs=['Accueil'], active=0, previous='normal', owner, state='open';
+function button(text, fn){const b=document.createElement('button');b.textContent=text;b.onclick=fn;return b}
+function hideMenu(){pop.hidden=true;owner=null}
+function menu(anchor, choices, heading='',layouts=false){
+ if(owner===anchor&&!pop.hidden){hideMenu();return}
+ owner=anchor;pop.replaceChildren();pop.classList.toggle('layouts',layouts);
+ if(heading){const t=document.createElement('strong');t.textContent=heading;pop.append(t)}
+ for(const [name,act] of choices)pop.append(button(name,()=>{hideMenu();act()}));
+ pop.hidden=false;
+ const a=anchor.getBoundingClientRect(),s=stage.getBoundingClientRect();
+ const side = layouts && win.dataset.layout !== 'max' && !stage.classList.contains('immersive');
+ const left = side ? a.right-s.left+8 : a.left-s.left;
+ const top = side ? a.top-s.top : a.bottom-s.top+5;
+ pop.style.left=Math.max(4,Math.min(left,s.width-pop.offsetWidth-5))+'px';
+ pop.style.top=Math.max(2,Math.min(top,s.height-pop.offsetHeight-5))+'px';
+}
+function newTab(place='Accueil'){tabs.push(place);active=tabs.length-1;render()}
+function closeTab(i){if(tabs.length===1){dismiss(true);return}tabs.splice(i,1);if(i<active||active>=tabs.length)active--;render()}
+function render(){
+ const bar=$('.tabs');bar.replaceChildren();
+ tabs.forEach((t,i)=>{const row=document.createElement('div');row.className='tab'+(i===active?' active':'');const b=button(t,()=>{active=i;render()});b.setAttribute('aria-pressed',String(i===active));const x=button('×',()=>closeTab(i));x.className='x';x.setAttribute('aria-label','Fermer l’onglet '+t);row.append(b,x);bar.append(row)});
+ const add=button('+',()=>menu(add,Object.keys(locations).map(t=>[t,()=>newTab(t)]),'Ouvrir un onglet dans'));add.className='new';add.setAttribute('aria-label','Nouvel onglet');bar.append(add);
+ $('.content h2').textContent=tabs[active];$('.files').replaceChildren();
+ for(const folder of locations[tabs[active]]){const b=button(folder,()=>{tabs[active]=folder;render()});b.className='entry';b.prepend(document.createElement('i'));$('.files').append(b)}
+ if(!locations[tabs[active]].length)$('.files').textContent='Ce dossier est vide.';
+}
+let hideTimer;
+function revealTop(){
+ clearTimeout(hideTimer);
+ stage.classList.add('show-top');
+}
+function scheduleHide(){
+ clearTimeout(hideTimer);
+ hideTimer=setTimeout(()=>{
+   if(pop.hidden && !$('.top-ui').matches(':hover,:focus-within'))stage.classList.remove('show-top');
+ },450);
+}
+function endImmersive(){
+ clearTimeout(hideTimer);
+ stage.classList.remove('immersive','show-top');
+ hideMenu();
+}
+async function leaveFullscreen(){
+ if(document.fullscreenElement===stage)await document.exitFullscreen();
+ endImmersive();
+}
+async function toggleFullscreen(){
+ if(stage.classList.contains('immersive')){await leaveFullscreen();return}
+ hideMenu();win.focus({preventScroll:true});
+ if(stage.requestFullscreen && document.fullscreenEnabled){
+   try{await stage.requestFullscreen()}catch{/* Embedded viewers can still expand the simulated desktop. */}
+ }
+ stage.classList.add('immersive');revealTop();
+ hideTimer=setTimeout(scheduleHide,1000);
+}
+document.addEventListener('fullscreenchange',()=>{if(document.fullscreenElement!==stage)endImmersive()});
+$('.top-edge').onpointerenter=revealTop;
+$('.top-edge').onclick=()=>{revealTop();$('.menus button').focus()};
+$('.top-edge').onfocus=revealTop;
+$('.top-ui').onpointerenter=revealTop;
+$('.top-ui').onpointerleave=scheduleHide;
+$('.top-ui').addEventListener('focusout',scheduleHide);
+function fullscreenChoice(){return [stage.classList.contains('immersive')?'Quitter le plein écran':'Plein écran',toggleFullscreen]}
+function dismiss(close){
+ if(stage.classList.contains('immersive'))void leaveFullscreen();
+ hideMenu();state=close?'closed':'minimized';win.classList.add('away');win.inert=true;stage.classList.remove('open');
+ if(close){tabs=['Accueil'];active=0;place('normal');previous='normal';render()}
+ $('.appdock button').focus({preventScroll:true});
+}
+function reopen(){win.inert=false;win.classList.remove('away');stage.classList.add('open');state='open';$('.new').focus({preventScroll:true})}
+function place(layout){if(stage.classList.contains('immersive'))void leaveFullscreen();if(win.dataset.layout!=='max')previous=win.dataset.layout||'normal';win.dataset.layout=layout;const m=$('[data-act=max]');m.title=layout==='max'?'Restaurer la taille':'Agrandir';m.setAttribute('aria-label',m.title)}
+const placements=[['Moitié gauche','tile-left'],['Moitié droite','tile-right'],['Quart haut gauche','tile-upper-left'],['Quart haut droit','tile-upper-right'],['Quart bas gauche','tile-lower-left'],['Quart bas droit','tile-lower-right']];
+for(const [action,title] of Object.entries(names)){
+ const b=button('',()=>{if(action==='arrange')menu(b,[...placements.map(([n,l])=>[n,()=>place(l)]),fullscreenChoice()],'',true);else if(action==='min')dismiss(false);else if(action==='close')dismiss(true);else place(win.dataset.layout==='max'?previous:'max')});
+ b.className='control';b.dataset.act=action;b.setAttribute('aria-label',title);b.title=title;
+ b.innerHTML='<svg viewBox="0 0 20 20" aria-hidden="true">'+icons[action]+'</svg>';$('.buttons').append(b);
+}
+for(const b of document.querySelectorAll('.menus button'))b.onclick=()=>menu(b,b.textContent==='Fichier'?[['Nouvel onglet',()=>newTab()],['Dupliquer cet onglet',()=>newTab(tabs[active])],['Fermer cet onglet',()=>closeTab(active)]]:[fullscreenChoice(),['Organiser…',()=>$('[data-act=arrange]').click()],['Réduire au dock',()=>dismiss(false)],['Fermer la fenêtre',()=>dismiss(true)]]);
+$('.appdock button').onclick=reopen;
+for(const [edge,panel] of [['.edge.apps','.appdock'],['.edge.system','.iv-tray']]){
+ const e=$(edge),p=$(panel);let timer;
+ const enter=()=>{clearTimeout(timer);p.classList.add('revealed')};
+ const leave=()=>{clearTimeout(timer);timer=setTimeout(()=>p.classList.remove('revealed'),230)};
+ for(const el of [e,p]){el.onpointerenter=enter;el.onpointerleave=leave}
+ e.onfocus=enter;e.onblur=leave;e.onclick=()=>{enter();(p.querySelector('button')||p).focus()};
+}
+stage.addEventListener('pointerdown',e=>{if(stage.classList.contains('immersive') && !e.target.closest('.top-ui,.top-edge,.pop')){win.focus({preventScroll:true});scheduleHide()}if(!pop.contains(e.target)&&!owner?.contains(e.target))hideMenu();});
+document.addEventListener('keydown',e=>{if(e.key==='F11' && state==='open'){e.preventDefault();void toggleFullscreen()}if(e.key==='Escape'){if(!pop.hidden)hideMenu();else if(stage.classList.contains('immersive'))void leaveFullscreen()}});
+render();
+</script><script src="capsule.js"></script></html>

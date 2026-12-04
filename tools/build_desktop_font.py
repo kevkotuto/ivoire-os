@@ -1,4 +1,4 @@
-"""Generate the desktop's byte-coverage atlases (Pillow 12.2.0).
+"""Generate the desktop's lossless byte-coverage atlases (Pillow 12.2.0).
 
 Pass InterVariable.ttf from Inter v4.1, available at
 https://raw.githubusercontent.com/rsms/inter/v4.1/docs/font-files/InterVariable.ttf.
@@ -18,6 +18,22 @@ FONT_SHA256 = "4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf"
 RECORD = struct.Struct("<HIBBbbB")
 
 
+def pack_coverage(mask):
+    """Keep fractional alpha verbatim. Mark 0 and 255 with an extra run-length byte."""
+    result = bytearray()
+    start = 0
+    while start < len(mask):
+        alpha = mask[start]
+        result.append(alpha)
+        length = 1
+        if alpha in (0, 255):
+            while length < 256 and start + length < len(mask) and mask[start + length] == alpha:
+                length += 1
+            result.append(length - 1)
+        start += length
+    return result
+
+
 def atlas(source, size, weight, characters, output):
     font = ImageFont.truetype(source, size, layout_engine=ImageFont.Layout.BASIC)
     font.set_variation_by_axes([14, weight])  # Keep Inter's text optical size.
@@ -28,7 +44,7 @@ def atlas(source, size, weight, characters, output):
         width, height = mask.size
         advance = round(font.getlength(char))
         records.extend(RECORD.pack(ord(char), len(coverage), width, height, left, top, advance))
-        coverage.extend(bytes(mask))
+        coverage.extend(pack_coverage(bytes(mask)))
     output.write_bytes(struct.pack("<H", len(characters)) + records + coverage)
 
 
@@ -67,7 +83,16 @@ def main():
         "An account already exists. Un compte existe déjà."
         "Account data is damaged. Les données du compte sont endommagées."
     )
+    # Window chrome and measurements use the same glyphs in either locale.
+    dashboard = (
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        " %./-—−·›():ÉÈÀÇÎÔÙéèêëàâçîïôùûüœ’"
+    )
+    heading.update(dashboard)
+    caption.update(dashboard)
+    body.update("—−·›")
     for scale in (1, 2):
+        atlas(args.font, 64 * scale, 450, set("0123456789:?"), DESTINATION / f"clock-{scale}x.bin")
         atlas(args.font, 14 * scale, 400, caption, DESTINATION / f"caption-{scale}x.bin")
         atlas(args.font, 18 * scale, 400, body, DESTINATION / f"body-{scale}x.bin")
         atlas(args.font, 24 * scale, 600, heading, DESTINATION / f"heading-{scale}x.bin")

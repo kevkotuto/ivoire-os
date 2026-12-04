@@ -50,6 +50,9 @@ numéro nouveau ou une version nouvelle, jamais un numéro existant.
 | 33 | `volume_export(h, op)` | `op=0` avec une capacité de volume inscriptible, `op=1` avec le handle exclusif reçu | Ouvre une session exclusive ou en confirme la fin après synchronisation. `-EAGAIN` si un autre export détient déjà le volume. |
 | 34 | `getrandom(out, len)` | tampon inscriptible de `min(len, 256)` octets | 1 à 256 octets, 0 si `len=0`, `-EAGAIN` si une lecture est en attente, `-ENODEV` sans source, `-EFAULT` si le tampon est invalide |
 | 35 | `admin_ssh_config(h, out, len)` | profil `ssh-admin`, capacité de configuration avec `READ`, tampon inscriptible de 320 octets, `len=320` | 320 ou `-errno` |
+| 36 | `language(op, root)` | opération de langue, capacité racine pour les changements système | identifiant de langue ou `-errno` |
+| 37 | `ivlib_symbol(file, name, len)` | capacité de fichier avec `READ|EXEC`, nom ASCII de 1 à 63 octets | adresse EL0 positive d’une fonction du profil ivlib v1, ou `-errno` |
+| 38 | `connect6(sock, ipv6_ptr, port)` | socket avec `WRITE` | TCP IPv6 sur l’interface active du profil bureau. Adresse binaire de 16 octets en ordre réseau, port 1 à 65535. Bloque pendant la connexion, renvoie 0 en cas de succès. `-EFAULT` si l’adresse est illisible, `-EINVAL` pour une destination non spécifiée ou multicast, `-ENOSYS` si le profil ne prend pas en charge IPv6. |
 | 36 et au-delà | **réservés** | | `-ENOSYS` |
 | `0x100` et au-delà | **hors ABI** : appels de test du noyau, jamais servis hors auto-test | | `-ENOSYS` |
 
@@ -174,3 +177,8 @@ Le profil `lab-volume-write` et un disque inscriptible prenant en charge `FLUSH`
 ## Langue du système et des processus
 
 L’appel `SYS_LANGUAGE` (36) utilise `x0` pour l’opération. Le résultat positif indique la langue effective, 1 pour l’anglais et 2 pour le français. L’opération 0 lit la langue du processus, 1 et 2 choisissent une langue pour ce processus, 3 le rattache au défaut système et 4 lit le défaut système. Les opérations 5 et 6 enregistrent respectivement l’anglais et le français et demandent une capacité sur le répertoire racine avec droit d’écriture dans `x1`. Une erreur renvoie un errno négatif. Le réglage de session est hérité par les programmes lancés. Le défaut est chargé depuis `/etc/langue` sur le volume natif. Les codes numériques et les formats de données sont indépendants de la langue.
+
+
+## Bibliothèques ivlib
+
+Une première résolution réussie installe la page de code du module dans l’espace d’adressage du processus. L’adresse renvoyée reste valide jusqu’à la fin du processus. À chaque résolution le noyau vérifie les droits de la capacité de fichier. Un fichier ou un format incompatible renvoie `-EINVAL`, une fonction absente `-ENOENT`, un tampon de nom inaccessible `-EFAULT` et un manque de place pour le module `-ENOMEM`. Les métadonnées sont bornées et l’espace mappé reste en lecture et exécution. [Profil ivlib v1 et exemple C](../../sdk/README.md)

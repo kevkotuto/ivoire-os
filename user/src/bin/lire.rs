@@ -5,12 +5,9 @@
 mod application;
 #[path = "../formats/rar.rs"]
 mod rar;
-#[path = "../formats/targz.rs"]
-mod targz;
+use libivoire::archive::{targz, zip};
 #[path = "../formats/volume.rs"]
 mod volume;
-#[path = "../formats/zip.rs"]
-mod zip;
 #[path = "../formats_i18n.rs"]
 mod formats_i18n;
 

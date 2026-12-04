@@ -19,14 +19,14 @@ from tools.raspi4 import read_pixels
 def capture(qmp, path):
     command(qmp, "screendump", filename=str(path), format="ppm")
     pixels, width, height = read_pixels(path, dimensions=None)
-    if (width, height) not in ((800, 480), (1600, 960)):
+    if (width, height) not in ((800, 480), (1600, 960), (2400, 1440)):
         raise ValueError(f"surface de bureau inattendue {width} × {height}")
     return pixels, width
 
 
 def region(frame, x, y, w, h):
     data, width = frame
-    scale = width // 800
+    scale = min(2, width // 800)
     left, right = x * scale, (x + w) * scale
     return b"".join(data[(row * width + left) * 3:(row * width + right) * 3]
                     for row in range(y * scale, (y + h) * scale))
@@ -67,7 +67,7 @@ def physical_word(qmp, address, size):
 def framebuffer_times(qmp, ppm, image, initial, box, pairs):
     # Calibrate the address and colors against two complete guest screen captures.
     _, width = initial
-    scale = width // 800
+    scale = min(2, width // 800)
     empty = region(initial, *box)
     key(qmp, "q")
     changed(qmp, ppm, box, empty)
@@ -131,7 +131,8 @@ def trial(image, dest, samples, keep):
                     initial = capture(qmp,ppm)
                     if keep:
                         command(qmp,"screendump",filename=str(dest/"bureau-fr.png"),format="png")
-                    box = (289,285,388,48)
+                    dx, dy = (200, 120) if initial[1] == 2400 else (0, 0)
+                    box = (289 + dx, 285 + dy, 388, 48)
                     empty = region(initial,*box)
                     direct, letter = framebuffer_times(qmp, ppm, image, initial, box, samples)
                     times = []
@@ -143,7 +144,7 @@ def trial(image, dest, samples, keep):
                         duration = time.perf_counter_ns() - start
                         if i >= 4: times.append(duration)
                     # Click the actual language control. Verify its interior away from the cursor.
-                    language_label = (289, 138, 150, 26)
+                    language_label = (289 + dx, 138 + dy, 150, 26)
                     command(qmp,"input-send-event",events=[
                         {"type":"rel","data":{"axis":"x","value":180}},
                         {"type":"rel","data":{"axis":"y","value":-85}}])

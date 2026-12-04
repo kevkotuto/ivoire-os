@@ -113,6 +113,10 @@ def build(profile, scenario, tools, extra=()):
     suffix = profile_suffix(user_features)
     cargo_dir = ROOT / "build" / f"cargo{suffix}"
     environment = os.environ.copy()
+    # Keep the desktop image, embedded applications and DHCP/DNS stack inside
+    # the page-protected boot window. Other profiles retain their tuning.
+    if profile == "release" and "desktop-session" in features:
+        environment["CARGO_PROFILE_RELEASE_OPT_LEVEL"] = "s"
     environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     environment["CARGO_TARGET_DIR"] = str(cargo_dir)
     environment["CARGO_INCREMENTAL"] = "0"  # the incremental cache grew to 2 GB and a full disk breaks every build

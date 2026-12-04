@@ -1,0 +1,61 @@
+[package]
+name = "nanojson"
+version = "0.6.0"
+edition = "2021"
+description = "A #![no_std], allocation-free, zero-dependency JSON serializer and pull-parser."
+license = "MIT"
+repository = "https://github.com/Gronis/nanojson"
+keywords = ["json", "no_std", "embedded", "serialization", "parser"]
+categories = ["encoding", "embedded", "no-std", "parsing"]
+readme = "../README.md"
+
+[features]
+default = ["std", "derive"]
+alloc = []
+std = ["alloc"]
+derive = ["nanojson-derive"]
+arrayvec = ["dep:arrayvec"]
+
+[dependencies]
+nanojson-derive = { path = "../nanojson-derive", version = "0.6.0", optional = true }
+arrayvec = { version = "0.7", optional = true, default-features = false }
+
+[[test]]
+name = "derive_roundtrip"
+required-features = ["derive", "std"]
+
+[[test]]
+name = "readme"
+required-features = ["derive", "std"]
+
+[[example]]
+name = "simple"
+required-features = ["derive", "std"]
+
+[[example]]
+name = "medium"
+required-features = ["derive", "std"]
+
+[[example]]
+name = "big"
+required-features = ["derive", "std"]
+
+[[example]]
+name = "nostd"
+required-features = ["derive"]
+
+[[example]]
+name = "manual"
+required-features = ["std"]
+
+[[example]]
+name = "derive"
+required-features = ["derive", "std"]
+
+[[example]]
+name = "sensor_log"
+required-features = ["std"]
+
+[[example]]
+name = "recursive"
+required-features = ["std"]

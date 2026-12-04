@@ -12,6 +12,20 @@ use crate::platform::phys_to_virt;
 use crate::virtio::{self, Dma};
 use crate::virtq::{self, mmio, Buffer, GuestMem, VirtQueue};
 
+#[cfg(feature = "desktop-session")]
+mod traffic {
+    use core::sync::atomic::{AtomicBool, AtomicU64};
+    pub(super) static READY: AtomicBool = AtomicBool::new(false);
+    pub(super) static READ: AtomicU64 = AtomicU64::new(0);
+    pub(super) static WRITTEN: AtomicU64 = AtomicU64::new(0);
+}
+
+#[cfg(feature = "desktop-session")]
+pub(crate) fn traffic_bytes() -> Option<(u64, u64)> {
+    use core::sync::atomic::Ordering::Relaxed;
+    traffic::READY.load(Relaxed).then(|| (traffic::READ.load(Relaxed), traffic::WRITTEN.load(Relaxed)))
+}
+
 pub const SECTOR: usize = 512;
 /// Sectors per request (one bounce frame).
 pub const MAX_SECTORS: usize = 8;
@@ -71,6 +85,8 @@ fn init(index: usize) -> Result<Blk, BlkError> {
     virtio::setup_queue(base, 0, QUEUE_SIZE, ring, &queue.layout()).map_err(|_| BlkError::NoDevice)?;
     virtio::finish(base);
     let sectors = u64::from(virtio::reg_read(base, mmio::CONFIG)) | (u64::from(virtio::reg_read(base, mmio::CONFIG + 4)) << 32);
+    #[cfg(feature = "desktop-session")]
+    traffic::READY.store(true, core::sync::atomic::Ordering::Relaxed);
     Ok(Blk { mmio: base, queue, control, bounce, sectors, features })
 }
 
@@ -187,7 +203,10 @@ pub fn read(sector: u64, out: &mut [u8]) -> Result<(), BlkError> {
 pub fn read_from(index: usize, sector: u64, out: &mut [u8]) -> Result<(), BlkError> {
     with_device(index, |device| {
         device.check(sector, out.len())?;
-        device.request(T_IN, sector, Some(out), None)
+        device.request(T_IN, sector, Some(out), None)?;
+        #[cfg(feature = "desktop-session")]
+        traffic::READ.fetch_add(out.len() as u64, core::sync::atomic::Ordering::Relaxed);
+        Ok(())
     })
 }
 
@@ -208,7 +227,10 @@ pub fn write_to(index: usize, sector: u64, data: &[u8]) -> Result<(), BlkError> 
     with_device(index, |device| {
         device.durable_writes()?;
         device.check(sector, data.len())?;
-        device.request(T_OUT, sector, None, Some(data))
+        device.request(T_OUT, sector, None, Some(data))?;
+        #[cfg(feature = "desktop-session")]
+        traffic::WRITTEN.fetch_add(data.len() as u64, core::sync::atomic::Ordering::Relaxed);
+        Ok(())
     })
 }
 

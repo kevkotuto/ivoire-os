@@ -244,6 +244,10 @@ impl Input {
                 console.event(self.slot, kind, (entry >> 16) as u16, (entry >> 32) as i32);
             }
         }
+        #[cfg(feature="desktop-session")]
+        if events.iter().any(|&event|matches!(event as u16,EV_ABS|EV_REL)) {
+            console.pointer_sample();
+        }
     }
 
     /// Drain one batch. A full batch leaves the worker runnable for another pass.
@@ -333,6 +337,10 @@ extern "C" fn run(_: usize) {
     }
     let mut console = Console::new();
     uart::text("CONSOLE_ENTREE_PRETE\n");
+    #[cfg(feature = "desktop-session")]
+    let mut displayed_minute = crate::desktop_clock::minute();
+    #[cfg(feature = "desktop-session")]
+    let mut monitor_second = u64::MAX;
     while !inputs.is_empty() {
         let epoch = LOCAL_INPUT_IRQ_EPOCH.load(Relaxed);
         let mut more = false;
@@ -351,6 +359,19 @@ extern "C" fn run(_: usize) {
                 false
             }
         });
+        #[cfg(feature = "desktop-session")]
+        {
+            let minute = crate::desktop_clock::minute();
+            let now_ms=crate::desktop_view::performance::now_millis();
+            let second=now_ms / 1000;
+            let due=if second!=monitor_second {
+                crate::desktop_task_snapshot::publish(now_ms);
+                console.sample_monitor()
+            } else {false};
+            if (console.poll_command() || console.chrome_animating() || due || minute != displayed_minute) && reports == 0 { console.present_input(); }
+            monitor_second = second;
+            displayed_minute = minute;
+        }
         if reports != 0 {
             #[cfg(feature = "desktop")]
             {
@@ -366,12 +387,17 @@ extern "C" fn run(_: usize) {
         // sleep with IRQs masked so an IRQ racing the previous drain cannot leave a full queue asleep.
         let saved = arch::irq_save();
         let rerun = more || LOCAL_INPUT_IRQ_EPOCH.load(Relaxed) != epoch;
-        let alive = rerun
-            || sched::sleep_ticks(if needs_poll {
-                FALLBACK_TICKS
-            } else {
-                IRQ_WATCHDOG_TICKS
-            });
+        let delay = if needs_poll { FALLBACK_TICKS } else { IRQ_WATCHDOG_TICKS };
+        #[cfg(feature = "desktop-session")]
+        let delay = if console.monitor_is_open() {
+            // Wake on whole sample seconds so rendering time does not accumulate as drift.
+            delay.min((1000 - crate::desktop_view::performance::now_millis() % 1000).div_ceil(10))
+        } else { delay };
+        #[cfg(feature = "desktop-session")]
+        let delay = if console.command_running() { delay.min(2) } else { delay };
+        #[cfg(feature = "desktop-session")]
+        let delay = if console.chrome_animating() { delay.min(1) } else { console.dock_delay().map_or(delay, |ticks| delay.min(ticks)) };
+        let alive = rerun || sched::sleep_ticks(delay);
         arch::irq_restore(saved);
         if !alive {
             break;

@@ -1,0 +1,4 @@
+IVOS_1 {
+    global: ivlib_abi_version; ivlib_*;
+    local: *;
+};

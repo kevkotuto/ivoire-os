@@ -1,6 +1,4 @@
-//! The IP stack: smoltcp (vendored, pinned) over the virtio-net driver. One interface, address 10.0.2.15/24, gateway 10.0.2.2
-//! (the QEMU user-mode network the project pins; a DHCP client replaces the constants when a real network matters).
-//!
+//! IPv4 over virtio-net. Desktop sessions use DHCP or a saved manual configuration.
 //! Socket system calls and the network thread move frames and run timers in bounded rounds. Device IRQs wake the thread.
 //! All access is under `with_stack` (IRQs masked, single CPU).
 use alloc::vec;
@@ -10,7 +8,9 @@ use smoltcp::iface::{Config, Interface, PollIngressSingleResult, PollResult, Soc
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::{icmp, tcp};
 use smoltcp::time::Instant;
-use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
+use smoltcp::wire::{EthernetAddress, HardwareAddress, Ipv4Address};
+#[cfg(not(feature = "desktop-session"))]
+use smoltcp::wire::{IpAddress, IpCidr};
 
 use crate::arch::{self, timer};
 use crate::net::{self, MAX_FRAME};
@@ -21,6 +21,10 @@ pub const GATEWAY: Ipv4Address = Ipv4Address::new(10, 0, 2, 2);
 /// The virtio-net driver as a smoltcp device: at most one received frame is held between `receive` and `consume`.
 struct VirtioDevice {
     frame: [u8; MAX_FRAME],
+    #[cfg(feature = "desktop-session")]
+    control: Option<crate::desktop_ipv6::Event>,
+    #[cfg(feature = "desktop-session")]
+    ipv6_addrs: [Option<[u8;16]>;2],
 }
 
 struct Rx<'a>(&'a [u8]);
@@ -50,6 +54,13 @@ impl Device for VirtioDevice {
 
     fn receive(&mut self, _timestamp: Instant) -> Option<(Rx<'_>, Tx)> {
         let length = net::recv_with_tx(&mut self.frame)?;
+        #[cfg(feature = "desktop-session")]
+        {
+            let frame = &self.frame[..length];
+            self.control = crate::desktop_ipv6::inspect(frame);
+            // Keep tentative addresses outside the transport stack while DAD runs.
+            if !crate::desktop_ipv6::accepts(frame, self.ipv6_addrs) {return Some((Rx(&[]),Tx));}
+        }
         Some((Rx(&self.frame[..length]), Tx))
     }
 
@@ -69,7 +80,11 @@ impl Device for VirtioDevice {
 
 pub struct Stack {
     device: VirtioDevice,
-    iface: Interface,
+    pub(crate) iface: Interface,
+    #[cfg(feature = "desktop-session")]
+    pub(crate) network: crate::desktop_network::Runtime,
+    #[cfg(feature = "desktop-session")]
+    pub(crate) ipv6: crate::desktop_ipv6::Runtime,
     pub sockets: SocketSet<'static>,
 }
 
@@ -87,15 +102,31 @@ fn now() -> Instant {
 
 fn build() -> Option<Stack> {
     let mac = net::mac().ok()?;
-    let mut device = VirtioDevice { frame: [0; MAX_FRAME] };
+    let mut device = VirtioDevice { frame: [0; MAX_FRAME], #[cfg(feature = "desktop-session")] control: None, #[cfg(feature = "desktop-session")] ipv6_addrs:[None;2] };
     let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
     config.random_seed = u64::from_le_bytes([mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], 0x49, 0x56]) ^ timer::counter();
-    let mut iface = Interface::new(config, &mut device, now());
+    let iface = Interface::new(config, &mut device, now());
+    #[cfg(not(feature = "desktop-session"))]
+    let iface = {
+        let mut iface = iface;
+        configure_server(&mut iface);
+        iface
+    };
+    let sockets = SocketSet::new(Vec::new());
+    #[cfg(feature = "desktop-session")]
+    let (network, sockets) = {
+        let mut sockets = sockets;
+        (crate::desktop_network::Runtime::new(mac, &mut sockets), sockets)
+    };
+    Some(Stack { device, iface, sockets, #[cfg(feature = "desktop-session")] network, #[cfg(feature = "desktop-session")] ipv6: crate::desktop_ipv6::Runtime::new(mac) })
+}
+
+#[cfg(not(feature = "desktop-session"))]
+fn configure_server(iface: &mut Interface) {
     iface.update_ip_addrs(|addresses| {
         let _ = addresses.push(IpCidr::new(IpAddress::Ipv4(OUR_ADDRESS), 24));
     });
-    iface.routes_mut().add_default_ipv4_route(GATEWAY).ok()?;
-    Some(Stack { device, iface, sockets: SocketSet::new(Vec::new()) })
+    let _ = iface.routes_mut().add_default_ipv4_route(GATEWAY);
 }
 
 /// Run `body` on the stack (created on first use). `None` when there is no network device.
@@ -111,6 +142,33 @@ pub fn with_stack<R>(body: impl FnOnce(&mut Stack) -> R) -> Option<R> {
     result
 }
 
+#[cfg(feature = "desktop-session")]
+pub(crate) fn observe<R>(body: impl FnOnce(&Stack) -> R) -> Option<R> {
+    let saved = arch::irq_save();
+    // Single CPU, read while IRQs are masked. Observing must never probe an offline device.
+    let result = unsafe { (&*core::ptr::addr_of!(STACK)).as_ref().and_then(Option::as_ref).map(body) };
+    arch::irq_restore(saved);
+    result
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn refresh_link(mac: [u8; 6]) {
+    with_stack(|stack| {
+        let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
+        config.random_seed = timer::counter();
+        stack.iface = Interface::new(config, &mut stack.device, now());
+        #[cfg(not(feature = "desktop-session"))]
+        configure_server(&mut stack.iface);
+        #[cfg(feature = "desktop-session")]
+        {
+            let requested = stack.network.snapshot.config;
+            stack.network.snapshot.mac = Some(mac);
+            stack.configure(requested);
+            stack.ipv6.restart(mac);
+        }
+    });
+}
+
 impl Stack {
     /// Move frames in and out and run the protocol timers. Returns true if some socket's state may have changed.
     pub fn poll(&mut self) -> bool {
@@ -122,7 +180,12 @@ impl Stack {
         let mut changed = false;
         let mut ingress_budget_exhausted = true;
         for _ in 0..net::QUEUE_SIZE {
-            match self.iface.poll_ingress_single(timestamp, &mut self.device, &mut self.sockets) {
+            #[cfg(feature = "desktop-session")]
+            { self.device.ipv6_addrs = self.ipv6.active_addresses(); }
+            let ingress = self.iface.poll_ingress_single(timestamp, &mut self.device, &mut self.sockets);
+            #[cfg(feature = "desktop-session")]
+            if let Some(event) = self.device.control.take() { self.ipv6.receive(&mut self.iface, event, timestamp); }
+            match ingress {
                 PollIngressSingleResult::None => {
                     ingress_budget_exhausted = false;
                     break;
@@ -133,11 +196,16 @@ impl Stack {
         }
         changed |= self.iface.poll_egress(timestamp, &mut self.device, &mut self.sockets)
             == PollResult::SocketStateChanged;
+        #[cfg(feature = "desktop-session")]
+        { changed |= self.poll_dhcp(); self.ipv6.tick(&mut self.iface, timestamp); }
         PollRound { changed, ingress_budget_exhausted }
     }
 
     pub fn socket_count(&self) -> usize {
-        self.sockets.iter().count()
+        let count = self.sockets.iter().count();
+        #[cfg(feature = "desktop-session")]
+        let count = count - 1 - usize::from(self.network.dhcp.is_some());
+        count
     }
 
     pub fn add_icmp(&mut self) -> SocketHandle {

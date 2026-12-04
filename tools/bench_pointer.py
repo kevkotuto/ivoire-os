@@ -46,11 +46,11 @@ def trial(qemu, image, count, rate, absolute):
                     x, y = 400, 240
 
                     def offset(x, y):
-                        return ((y + 5) * width + x + 3) * scale
+                        return ((y + 5) * width + x + 5) * scale
 
                     index = offset(x, y) * 3
                     ink = int.from_bytes(pixels[index:index + 3], "big")
-                    if ink not in (0xf57e20, 0x111111):
+                    if ink not in (0xf57e20, 0x666970):
                         raise ValueError(f"Unexpected cursor calibration color {ink:#x}")
                     period = 1_000_000_000 // rate
                     samples = []

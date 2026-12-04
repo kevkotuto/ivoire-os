@@ -1,14 +1,15 @@
 //! Cursor geometry in sixteenths of a logical pixel.
 const UNIT: i32 = 16;
-pub(super) const EXTENT: usize = 18;
-const CENTER: i32 = EXTENT as i32 * UNIT / 2;
-const COLORS: [u32; 4] = [0xf57e20, 0xffffff, 0x07805b, 0x111111];
+pub(super) const EXTENT: usize = 22;
+const COMPACT: usize = 18;
+const CENTER: i32 = COMPACT as i32 * UNIT / 2;
+const COLORS: [u32; 4] = [0xf57e20, 0xffffff, 0x07805b, 0x666970];
 const INK: usize = 3;
 const ORANGE: usize = 0;
 const WHITE: usize = 1;
 const GREEN: usize = 2;
 const SAMPLES: usize = 16;
-const PIXELS_1X: usize = EXTENT * EXTENT;
+const PIXELS_1X: usize = COMPACT * COMPACT;
 const PIXELS_2X: usize = PIXELS_1X * 4;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -19,15 +20,19 @@ pub(super) enum Shape {
 }
 
 impl Shape {
+    pub(super) const fn extent(self) -> usize {
+        match self { Self::Arrow => EXTENT, _ => COMPACT }
+    }
+
     pub(super) const fn offset(self) -> i32 {
         match self {
             Self::Arrow => 0,
-            Self::Text | Self::Busy(_) => -(EXTENT as i32 / 2),
+            Self::Text | Self::Busy(_) => -(COMPACT as i32 / 2),
         }
     }
 
     pub(super) fn coverage(self, column: usize, row: usize, scale: usize) -> Coverage {
-        let index = row * EXTENT * scale + column;
+        let index = row * self.extent() * scale + column;
         match (self, scale) {
             (Self::Arrow, 1) => ARROW_1X[index],
             (Self::Arrow, _) => ARROW_2X[index],
@@ -39,8 +44,8 @@ impl Shape {
     }
 }
 
-static ARROW_1X: [Coverage; PIXELS_1X] = static_mask(Shape::Arrow, 1);
-static ARROW_2X: [Coverage; PIXELS_2X] = static_mask(Shape::Arrow, 2);
+static ARROW_1X: [Coverage; EXTENT * EXTENT] = static_mask(Shape::Arrow, 1);
+static ARROW_2X: [Coverage; EXTENT * EXTENT * 4] = static_mask(Shape::Arrow, 2);
 static TEXT_1X: [Coverage; PIXELS_1X] = static_mask(Shape::Text, 1);
 static TEXT_2X: [Coverage; PIXELS_2X] = static_mask(Shape::Text, 2);
 static WHEEL_1X: [[u16; SAMPLES]; PIXELS_1X] = wheel_mask(1);
@@ -48,8 +53,8 @@ static WHEEL_2X: [[u16; SAMPLES]; PIXELS_2X] = wheel_mask(2);
 
 // Four-by-four samples per physical pixel, taken from the logical geometry at
 // the target density. Cache stationary shapes and the wheel's curved blades.
-const fn sample_point(index: usize, sample: usize, scale: usize) -> (i32, i32) {
-    let stride = EXTENT * scale;
+const fn sample_point(index: usize, sample: usize, scale: usize, extent: usize) -> (i32, i32) {
+    let stride = extent * scale;
     let step = UNIT / scale as i32;
     let x = (index % stride) as i32 * step;
     let y = (index / stride) as i32 * step;
@@ -66,9 +71,9 @@ const fn static_mask<const N: usize>(shape: Shape, scale: usize) -> [Coverage; N
         let mut sample = 0;
         let mut weights = [0; 4];
         while sample < SAMPLES {
-            let (x, y) = sample_point(index, sample, scale);
+            let (x, y) = sample_point(index, sample, scale, shape.extent());
             let ink = match shape {
-                Shape::Arrow => arrow(x, y),
+                Shape::Arrow => arrow((x * 5 + 2) / 6, (y * 5 + 2) / 6),
                 Shape::Text => text(x - CENTER, y - CENTER),
                 Shape::Busy(_) => None,
             };
@@ -77,7 +82,7 @@ const fn static_mask<const N: usize>(shape: Shape, scale: usize) -> [Coverage; N
             }
             sample += 1;
         }
-        mask[index] = Coverage::from_weights(weights);
+        mask[index] = Coverage::with_ink(weights, if matches!(shape, Shape::Text) { 0x242428 } else { COLORS[INK] });
         index += 1;
     }
     mask
@@ -89,7 +94,7 @@ const fn wheel_mask<const N: usize>(scale: usize) -> [[u16; SAMPLES]; N] {
     while index < N {
         let mut sample = 0;
         while sample < SAMPLES {
-            let (x, y) = sample_point(index, sample, scale);
+            let (x, y) = sample_point(index, sample, scale, COMPACT);
             mask[index][sample] = wheel_sample(x - CENTER, y - CENTER);
             sample += 1;
         }
@@ -105,6 +110,10 @@ pub(super) struct Coverage(u32);
 
 impl Coverage {
     const fn from_weights(weights: [u32; 4]) -> Self {
+        Self::with_ink(weights, COLORS[INK])
+    }
+
+    const fn with_ink(weights: [u32; 4], ink: u32) -> Self {
         let count = weights[0] + weights[1] + weights[2] + weights[3];
         if count == 0 {
             return Self(0);
@@ -115,7 +124,8 @@ impl Coverage {
             let mut sum = 0;
             let mut i = 0;
             while i < COLORS.len() {
-                sum += ((COLORS[i] >> shift) & 255) * weights[i];
+                let source = if i == INK { ink } else { COLORS[i] };
+                sum += ((source >> shift) & 255) * weights[i];
                 i += 1;
             }
             color |= ((sum + count / 2) / count) << shift;
@@ -142,11 +152,12 @@ impl Coverage {
 }
 
 // Outline of the compact four-corner pointer. Its upper-left vertex is the hotspot.
-const ARROW: [(i32, i32); 4] = [(12, 12), (242, 145), (112, 183), (12, 275)];
+const ARROW: [(i32, i32); 4] = [(25, 25), (235, 116), (135, 141), (85, 243)];
 
 const fn arrow(x: i32, y: i32) -> Option<usize> {
     let mut inside = false;
     let mut near_outline = false;
+    let mut near_fill = false;
     let mut index = 0;
     while index < ARROW.len() {
         let (ax, ay) = ARROW[index];
@@ -170,10 +181,11 @@ const fn arrow(x: i32, y: i32) -> Option<usize> {
         } else {
             (cross as i64 * cross as i64, length as i64)
         };
-        near_outline |= distance <= 12 * 12 * scale;
+        near_fill |= distance <= 8 * 8 * scale;
+        near_outline |= distance <= 27 * 27 * scale;
         index += 1;
     }
-    if inside {
+    if inside || near_fill {
         Some(INK)
     } else if near_outline {
         Some(WHITE)
@@ -185,21 +197,17 @@ const fn arrow(x: i32, y: i32) -> Option<usize> {
 const fn text(x: i32, y: i32) -> Option<usize> {
     let x = x.abs();
     let y = y.abs();
-    if x > 87 || y > 134 {
-        return None;
-    }
-    if x <= 22 && y <= 116 {
-        Some(if x <= 10 { ORANGE } else { WHITE })
-    } else if y >= 91 {
-        // Short green caps stay legible against the white input field.
-        Some(if x <= 70 && y >= 99 && y <= 127 {
-            GREEN
-        } else {
-            WHITE
-        })
-    } else {
-        None
-    }
+    // Two flared tips join the hairline stem. The small hollow square
+    // marks the exact insertion point even over a dark glyph.
+    let square = if x > y { x } else { y };
+    if square <= 23 { return Some(if square >= 10 { INK } else { WHITE }); }
+    let ring = (x - 58) * (x - 58) + (y - 70) * (y - 70);
+    let arc = x <= 58 && y >= 70;
+    if (x <= 8 && y <= 72) || (arc && ring >= 49*49 && ring <= 67*67) {
+        Some(INK)
+    } else if (x <= 17 && y <= 75) || square <= 30 || (arc && ring >= 42*42 && ring <= 74*74) {
+        Some(WHITE)
+    } else { None }
 }
 
 // atan(i/32), in units of a 256-step revolution, rounded to the nearest step.

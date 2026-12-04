@@ -12,6 +12,8 @@ use crate::vmm;
 pub const DEVICE_NET: u32 = 1;
 pub const DEVICE_BLOCK: u32 = 2;
 pub const DEVICE_ENTROPY: u32 = 4;
+#[cfg(feature="server")]
+pub const DEVICE_GPU: u32 = 16;
 #[cfg(feature = "server")]
 pub const DEVICE_INPUT: u32 = 18;
 /// Split-ring available flag, with VIRTIO_F_EVENT_IDX unnegotiated.

@@ -72,3 +72,9 @@ pub fn number(key: &str, value: u64) {
         text("\n");
     })
 }
+
+#[cfg(feature = "desktop-session")]
+pub fn enable_input() { PORT.enable_receive(); }
+
+#[cfg(feature = "desktop-session")]
+pub fn read_input() -> Option<u8> { PORT.try_read_byte() }

@@ -22,6 +22,11 @@ def absolute_position(stream, x, y, down=None):
     command(stream, "input-send-event", events=events)
 
 
+def reveal_dock(stream, x):
+    """Cross the bottom activation edge before moving back onto a dock item."""
+    absolute_position(stream, round(x * 32767 / 799), 32767)
+
+
 class InstalledDesktop(unittest.TestCase):
     def test_language_survives_shutdown_and_update(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as location, tempfile.TemporaryDirectory() as tmp:
@@ -33,7 +38,9 @@ class InstalledDesktop(unittest.TestCase):
                 config = json.loads(config_path.read_text())
                 options = config["options"]
                 if sys.platform == "darwin":
-                    self.assertIn("show-cursor=off", options[options.index("-display") + 1])
+                    display = options[options.index("-display") + 1]
+                    self.assertIn("show-cursor=off", display)
+                    self.assertIn("zoom-to-fit=on", display)
                     self.assertEqual(options.count("virtio-tablet-device"), 1)
                     self.assertNotIn("virtio-mouse-device", options)
                     self.assertIn("virtio-mouse-device", desktop.options())
@@ -48,6 +55,7 @@ class InstalledDesktop(unittest.TestCase):
                         with connect(control, guest) as link, link.makefile("rwb") as stream:
                             self.assertIn("QMP", json.loads(stream.readline()))
                             command(stream, "qmp_capabilities")
+                            self.assertEqual(command(stream, "query-memory-size-summary")["base-memory"], 512 << 20)
                             def wait_for(message):
                                 deadline = time.monotonic() + 25
                                 while time.monotonic() < deadline and guest.poll() is None:

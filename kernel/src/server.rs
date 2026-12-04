@@ -63,23 +63,62 @@ fn start_ssh_admin() {
 pub fn run() -> ! {
     #[cfg(feature = "desktop-session")]
     if crate::ramfb::init() {
-        uart::text("RAMFB=ready\n");
-        crate::desktop_session::splash();
+        uart::text(if crate::virtio_gpu::active() { "DISPLAY=virtio-gpu-2d\n" } else { "RAMFB=ready\n" });
+        crate::desktop_view::boot_splash(1);
     } else {
         uart::text("RAMFB=unavailable\n");
+        crate::boot_mode::force_terminal();
     }
     // Restore the system preferences before starting local input or the first service.
     let (root, _) = vfs::root_cap();
     io_devices::report();
     #[cfg(all(feature = "desktop", not(feature = "desktop-session")))]
-    uart::text(if crate::ramfb::init() { "RAMFB=ready\n" } else { "RAMFB=unavailable\n" });
+    uart::text(if !crate::ramfb::init() {"RAMFB=unavailable\n"} else if crate::virtio_gpu::active() {"DISPLAY=virtio-gpu-2d\n"} else {"RAMFB=ready\n"});
     sched::start_ticks();
+    #[cfg(feature = "desktop-session")]
+    crate::desktop_view::boot_splash(2);
     #[cfg(feature = "local-input")]
     crate::input::start();
+    #[cfg(feature = "desktop-session")]
+    {
+        let mode = crate::boot_mode::choose();
+        if mode != crate::boot_mode::NORMAL {
+            uart::text(match mode {
+                crate::boot_mode::NETWORK => "IVOS_BOOT=safe-network\n",
+                crate::boot_mode::OFFLINE => "IVOS_BOOT=safe-offline\n",
+                _ => "IVOS_BOOT=terminal\n",
+            });
+            if mode == crate::boot_mode::NETWORK { crate::desktop_network::restore(); }
+            if mode == crate::boot_mode::NETWORK && sched::spawn_detached(sockets::netd, 0).is_err() {
+                crate::fatal_panic("netd_not_started");
+            }
+            if mode == crate::boot_mode::TERMINAL { crate::boot_mode::serial_terminal(); }
+            // Local input owns the desktop or recovery console. Skip autostart services.
+            loop { sched::sleep_ticks(1000); }
+        }
+        crate::desktop_network::restore();
+        uart::text("IVOS_BOOT=normal\n");
+    }
+    #[cfg(not(feature = "desktop-session"))]
+    crate::net::restore_interface();
     #[cfg(feature = "test-rng")]
     crate::rng::test_probe();
     if sched::spawn_detached(sockets::netd, 0).is_err() {
         crate::fatal_panic("netd_not_started");
+    }
+    #[cfg(feature = "test-desktop-network")]
+    crate::desktop_network::test_configuration();
+    #[cfg(feature = "test-connect6")]
+    if crate::net::mac().ok() == Some([0x52, 0x54, 0, 0, 0, 2]) {
+        let before = sched::now_ticks();
+        while crate::desktop_ipv6::snapshot().link_local.is_none() && sched::now_ticks() - before < 500 {
+            sched::sleep_ticks(1);
+        }
+        let probe = include_bytes!(concat!(env!("IVOIRE_USER_DIR"), "/sock6_probe.elf"));
+        let caps = [(Object::Console, rights::WRITE), (Object::Net, rights::NET)];
+        let code = loader::spawn_with(probe, &caps).ok().and_then(crate::process::wait);
+        if code == Some(crate::process::Exit::Code(0)) { uart::text("IVOS_CONNECT6_ECHO_OK\n"); }
+        else { uart::text("IVOS_CONNECT6_FAILED "); uart::text(&alloc::format!("{code:?}\n")); }
     }
     #[cfg(feature = "ssh-admin")]
     start_ssh_admin();

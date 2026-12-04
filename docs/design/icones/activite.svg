@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Gestionnaire des tâches">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#123e40"/>
+  <g stroke="#31605d" stroke-width="1">
+    <path d="M12 22h40M12 32h40M12 42h40M21 14v36M32 14v36M43 14v36"/>
+  </g>
+  <path d="M11 42h9l6-11 6 5 9-17 4 8h7" fill="none" stroke="#98ead0" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="52" cy="27" r="3" fill="#ffd294"/>
+</svg>

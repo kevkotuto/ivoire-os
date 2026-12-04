@@ -403,6 +403,18 @@ pub fn run_ticks(tid: Tid) -> u32 {
     RUN_TICKS.get(tid as usize).map_or(0, |t| t.load(Relaxed))
 }
 
+/// Delivered timer samples for the active and idle scheduler threads.
+#[cfg(feature = "desktop-session")]
+pub(crate) fn activity_samples() -> (u32, u32) {
+    let mut busy: u32 = 0;
+    let mut idle: u32 = 0;
+    for (index, ticks) in RUN_TICKS.iter().enumerate() {
+        let total = if Sched::is_idle(index as Tid) { &mut idle } else { &mut busy };
+        *total = total.wrapping_add(ticks.load(Relaxed));
+    }
+    (busy, idle)
+}
+
 /// Called from the timer interrupt (before `eret`): next compare value, no drift.
 pub fn rearm_tick() {
     let period = TICK_PERIOD.load(Relaxed);

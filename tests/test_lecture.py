@@ -22,10 +22,21 @@ RAR = bytes.fromhex(
 
 def fixture_disk(disk, files):
     records = bytearray()
-    for name, data in files.items():
-        records.extend(struct.pack("<HBB", 1, 1, len(name)) + name.encode())
-        records.extend(struct.pack("<I", len(data)) + data)
-    tree = struct.pack("<4I", 0x4d495649, 1, len(files), 0) + records
+    def append_entries(entries, depth=1):
+        count = 0
+        for name, data in entries.items():
+            raw_name = name.encode()
+            directory = isinstance(data, dict)
+            records.extend(struct.pack("<HBB", depth, 2 if directory else 1, len(raw_name)) + raw_name)
+            count += 1
+            if directory:
+                count += append_entries(data, depth + 1)
+            else:
+                records.extend(struct.pack("<I", len(data)) + data)
+        return count
+
+    count = append_entries(files)
+    tree = struct.pack("<4I", 0x4d495649, 1, count, 0) + records
     header = bytearray(512)
     struct.pack_into("<IIQQI", header, 0, 0x42535649, 1, 1, len(tree), zlib.crc32(tree))
     struct.pack_into("<I", header, 508, zlib.crc32(header[:508]))

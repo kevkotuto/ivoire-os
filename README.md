@@ -1,17 +1,30 @@
-# Ivoire OS
+# ivOS
 
-**Ivoire OS repose sur son propre noyau, développé spécifiquement pour le projet, sans prendre pour base un noyau existant comme Linux, XNU (macOS) ou Windows NT.** Écrit principalement en Rust, avec de l’assembleur pour le démarrage et les transitions du processeur, ce noyau fournit sa propre gestion de la mémoire, son ordonnanceur et ses appels système. Il est commun au serveur et au bureau ARM64. Le projet développe également des ports PC x86 et x86-64. [Sources du noyau](kernel/src)
+**ivOS repose sur son propre noyau, développé spécifiquement pour le projet, sans prendre pour base un noyau existant comme Linux, XNU (macOS) ou Windows NT.** Écrit principalement en Rust, avec de l’assembleur pour le démarrage et les transitions du processeur, ce noyau fournit sa propre gestion de la mémoire, son ordonnanceur et ses appels système. Il est commun au serveur et au bureau ARM64. Le projet développe également des ports PC x86 et x86-64. [Sources du noyau](kernel/src)
 
-## 1. Les atouts d’Ivoire OS
+Un client MCP local peut observer la VM et piloter son bureau. [Configuration du pont ivOS](docs/mcp.md)
+
+Le bureau ARM64 se lance avec `python3 -m tools.desktop`. La VM de bureau reçoit 512 Mio de RAM. Sur Mac, le rendu par défaut est de 2400 × 1440 pixels pour un bureau de 1200 × 720 unités logiques. Chaque unité occupe deux pixels sur chaque axe. L’affichage suit la taille de la fenêtre en conservant ses proportions. L’option `--scale 2` choisit 1600 × 960 et `--scale 1` choisit 800 × 480. Pendant le démarrage, Maj ouvre les options de secours. F4 choisit le mode sans échec hors ligne, F5 active le réseau et F6 ouvre le terminal de réparation. Pour lancer directement le terminal série d’une VM installée, utilisez `python3 desktop_launcher.py --terminal` depuis son dossier.
+
+Après connexion, Super+Maj+4 (ou Ctrl+Maj+4 dans la VM) active le réticule. Glissez pour enregistrer les pixels sélectionnés dans un fichier `Capture-001.png` du dossier personnel. Échap annule la sélection. F4 ouvre la recherche, Ctrl+T le terminal local, Ctrl+Maj+Échap le gestionnaire des tâches et Super+V l’historique du presse-papiers. Dans le Classeur, le bouton + ouvre un onglet dans le dossier choisi. Lorsqu’une fenêtre est ouverte, amenez le pointeur au bord inférieur, au centre pour le dock des applications ou à droite pour les indicateurs système. Le SDK comprend des exemples C pour applications `.ivo` et bibliothèques `.ivlib`. [Kit de développement](sdk/README.md) · [Galerie des icônes du bureau](docs/design/icones/index.html)
+
+Le bureau garde les fenêtres ouvertes quand une autre application passe devant. Cliquez sur une fenêtre visible pour lui donner le focus, ou utilisez Alt+Tab. Sa barre de titre permet de la déplacer. Le bouton **Organiser** propose deux moitiés et quatre quarts d’écran. Les boutons voisins permettent de réduire, agrandir ou fermer la fenêtre. Une fenêtre réduite se retrouve au-dessus du dock avec son titre. Ctrl+M réduit, Ctrl+Entrée agrandit ou restaure, Ctrl+Gauche et Ctrl+Droite placent la fenêtre sur une moitié. [Parcours multifenêtre sous QEMU](tests/test_desktop_windows.py)
+
+Les deux docks restent visibles sur le bureau libre. Dès qu’une fenêtre s’ouvre, descendez le pointeur au bord inférieur sous les applications ou sous les indicateurs système à droite pour révéler le dock correspondant. Il reste accessible pendant le survol et tant que son panneau est ouvert. [Test des docks dans QEMU](tests/test_desktop_docks.py)
+
+Survolez les indicateurs système puis suivez le bouton qui se détache à gauche pour ouvrir le Gestionnaire des tâches. Vous pouvez aussi toucher le dock puis **Gestionnaire des tâches**, ou utiliser **Ctrl+Maj+A**, puis **T**. Le panneau distingue Ethernet, Wi-Fi et batterie. Les cartes virtuelles actuelles fournissent la télémétrie Ethernet ; Wi-Fi et batterie y apparaissent indisponibles. [Test du dock système dans QEMU](tests/test_desktop_system_drop.py)
+
+
+## 1. Les atouts d’ivOS
 
 - **Des droits précis pour chaque service.** Le serveur d’écho peut recevoir et renvoyer des messages. Au démarrage, il reçoit une capacité réseau, tandis que `init` garde l’accès à la racine des fichiers. Cette répartition se lit dans le code et le noyau la fait respecter à chaque accès. [Droits transmis par init](user/src/bin/init.rs) · [Contrôle dans le noyau](kernel/src/caps.rs)
 - **Une reprise après coupure éprouvée.** Le stockage natif conserve deux générations du volume. Lors de cinq arrêts forcés à des étapes différentes d’une sauvegarde, le noyau a retrouvé une génération complète au redémarrage. [Essais de coupure](tests/test_persist_cut.py)
-- **Une réponse réseau plus rapide après une pause.** Sur la même VM ARM64, pour un écho TCP de 32 octets après 25 ms de repos, le réveil par interruption a ramené le délai au 95ᵉ percentile de **19,09 à 4,20 ms**, sur 320 mesures par version d’Ivoire OS. [Mesures avant et après](results/bench/2026-12-01-premier-paquet.json)
+- **Une réponse réseau plus rapide après une pause.** Sur la même VM ARM64, pour un écho TCP de 32 octets après 25 ms de repos, le réveil par interruption a ramené le délai au 95ᵉ percentile de **19,09 à 4,20 ms**, sur 320 mesures par version d’ivOS. [Mesures avant et après](results/bench/2026-12-01-premier-paquet.json)
 - **Un bureau bilingue qui retrouve les fichiers et les restaure.** Depuis le Dock, on peut taper `telechargements` pour retrouver `Téléchargements`, ou remettre un fichier du Bac à sa place après avoir redémarré. Ces fonctions tournent dans la VM ARM64, avec une session locale en français ou en anglais. [Recherche de fichiers](kernel/src/desktop_files.rs) · [Parcours du bureau testé dans QEMU](tests/test_desktop_session.py)
 
-![Bureau ARM64 d’Ivoire OS, avec le Dock et ses quatre icônes en bas de l’écran.](docs/rapport/bureau.png)
+![Bureau ARM64 d’ivOS, avec le Dock et ses quatre icônes en bas de l’écran.](docs/rapport/bureau.png)
 
-**Du matériel virtuel aux applications.** Le noyau démarre sur les PC émulés 32 et 64 bits, où le banc contrôle les protections mémoire et la détection de la carte Ethernet. Sur le Raspberry Pi 4 B émulé, Ivoire OS affiche aussi son bureau et reçoit les premières entrées USB. [Protections PC](docs/superpowers/specs/2026-12-01-pc-demarrage-protections.md) · [Port Raspberry Pi](kernel/src/platform/raspi4)
+**Du matériel virtuel aux applications.** Le noyau démarre sur les PC émulés 32 et 64 bits, où le banc contrôle les protections mémoire et la détection de la carte Ethernet. Sur le Raspberry Pi 4 B émulé, ivOS affiche aussi son bureau et reçoit les premières entrées USB. [Protections PC](docs/superpowers/specs/2026-12-01-pc-demarrage-protections.md) · [Port Raspberry Pi](kernel/src/platform/raspi4)
 
 [Lire ou imprimer le rapport technique du 4 décembre 2026 en huit pages (PDF)](docs/rapport/ivoire-os.pdf)
 
@@ -19,12 +32,12 @@
 
 **Où s’exécute le code ?** Dans la VM ARM64, `cat` et le serveur d’écho sont des programmes utilisateur (**EL0**). Ils voient les adresses virtuelles de leur propre processus. L’ordonnanceur, la mémoire, le système de fichiers, les pilotes et le bureau expérimental s’exécutent avec les privilèges du noyau (**EL1**). Une instruction d’appel système permet à un programme de franchir cette frontière. Une interruption permet aussi à un périphérique de faire intervenir le noyau pendant qu’un programme tourne. [Table des appels système](docs/abi/syscalls-v1.md) · [Vecteurs d’exception ARM64](kernel/src/arch/aarch64/vectors.S)
 
-| Noyau | Comment il organise ce travail | Conséquence pour Ivoire OS |
+| Noyau | Comment il organise ce travail | Conséquence pour ivOS |
 |---|---|---|
 | **XNU**, utilisé par macOS | Apple associe Mach, des composants BSD et I/O Kit. On retrouve dans son arbre source des sous-systèmes distincts pour les primitives Mach, les services BSD et l’interface des pilotes. | Savoir lire un Mach-O constitue une première étape. Une application Mac ordinaire attend également des bibliothèques, un chargeur dynamique et des frameworks. |
 | **Windows NT** | L’exécutif fournit notamment les gestionnaires d’objets, de mémoire, de processus et d’entrées-sorties. Un processus utilisateur dispose d’un espace virtuel et d’une table de handles privés. | Le format PE décrit comment disposer un programme en mémoire. Une application Win32 attend aussi les API qui donnent un sens à ses appels. |
 | **Linux** | Le VFS présente aux programmes une interface commune à plusieurs systèmes de fichiers. Les pilotes et services du noyau peuvent être intégrés à la compilation ou fournis par des modules selon la configuration. | Ivoire possède son propre VFS. Pour l’instant, les lecteurs FAT, exFAT et NTFS inspectent des volumes selon un périmètre borné. |
-| **Ivoire OS** | Le cœur ARM64 est écrit en Rust avec des entrées en assembleur. Une ABI propre relie les programmes ELF aux services du noyau. Des capacités portent les droits sur les objets. | Une petite équipe peut suivre un appel du programme jusqu’au périphérique. Chaque nouvelle API ou famille de matériel demande encore une implémentation et des essais. |
+| **ivOS** | Le cœur ARM64 est écrit en Rust avec des entrées en assembleur. Une ABI propre relie les programmes ELF aux services du noyau. Des capacités portent les droits sur les objets. | Une petite équipe peut suivre un appel du programme jusqu’au périphérique. Chaque nouvelle API ou famille de matériel demande encore une implémentation et des essais. |
 
 ![Architecture ARM64. Les processus utilisateur passent par les appels système et les capacités avant d’atteindre les services et pilotes du noyau.](docs/rapport/architecture.svg)
 
@@ -82,7 +95,7 @@ Sur Mac M2, QEMU TCG, un processeur virtuel et des messages TCP de 32 octets, le
 
 ## 6. Que retrouve-t-on sur le disque après une coupure ?
 
-Lorsqu’une application appelle `sync`, une écriture acceptée en mémoire peut encore attendre dans un cache du périphérique. Ivoire OS sérialise son arborescence vers le second disque virtio et alterne entre deux générations. Il écrit la nouvelle image, demande une synchronisation au périphérique, publie le superbloc de la génération, puis redemande une synchronisation. Au redémarrage, il relit les métadonnées et le contenu avant de retenir la génération valide la plus récente. [Protocole de persistance](kernel/src/fspersist.rs) · [Format de l’image](kernel/src/fsimage.rs)
+Lorsqu’une application appelle `sync`, une écriture acceptée en mémoire peut encore attendre dans un cache du périphérique. ivOS sérialise son arborescence vers le second disque virtio et alterne entre deux générations. Il écrit la nouvelle image, demande une synchronisation au périphérique, publie le superbloc de la génération, puis redemande une synchronisation. Au redémarrage, il relit les métadonnées et le contenu avant de retenir la génération valide la plus récente. [Protocole de persistance](kernel/src/fspersist.rs) · [Format de l’image](kernel/src/fsimage.rs)
 
 ![Alternance entre deux générations du volume, barrières de synchronisation et décision de reprise après une coupure.](docs/rapport/stockage.svg)
 
@@ -110,6 +123,8 @@ Classeur offre un aperçu texte et restaure les éléments du Bac à leur emplac
 
 **Compatibilité applicative.** Sur ARM64, un programme natif `.ivo` utilise aujourd’hui le format ELF statique et l’ABI Ivoire. Le catalogue indique version, architecture, ABI et empreinte. Le shell sélectionne une version installée avec `run nom@1.2.3`. Deux expériences x86-64 séparées ont exécuté en mode utilisateur un PE32+ autonome et un Mach-O statique. Le premier a renvoyé 144, le second 73. Chaque profil lance un seul programme par démarrage. Le DMG témoin a été extrait sur l’hôte. Les applications Windows ou macOS ordinaires et le runtime Node.js restent des objectifs. [Versions applicatives](docs/abi/applications-versionnees.md) · [Essai PE](tests/test_x86_pe_user.py) · [Essai Mach-O](tests/test_x86_macho_user.py)
 
+Le shell crée des archives avec `zip /tmp/documents.zip note.txt bilan.txt` et les extrait avec `unzip /tmp/documents.zip -d /tmp/documents`. Les fichiers indiqués sont archivés sous leur nom de base, avec DEFLATE lorsque la compression réduit leur taille. Les fichiers existants sont préservés. Le SDK Rust expose les codecs dans `libivoire::archive`. La commande accepte un ZIP de 64 Kio et des fichiers sources ou décompressés de 128 Kio chacun. [Test des commandes ZIP en invité ARM64](tests/test_zip_commands.py)
+
 Le shell sait aussi lister des ZIP et restituer leurs membres stockés ou Deflate, lire des fichiers réguliers dans un TAR.GZ, et lister des RAR4/5 avec extraction de membres stockés. Les limites actuelles du lecteur sont 64 Kio d’entrée et 128 Kio après décompression. Les membres RAR compressés ou chiffrés sont hors du périmètre validé. [Tests de lecture](tests/test_lecture.py) · [Tests TAR.GZ](tests/test_targz.py)
 
 ## 8. Ce que les mesures ont changé, et comment les reproduire
@@ -125,6 +140,8 @@ git clone https://github.com/kevkotuto/ivoire-os.git
 cd ivoire-os
 rustup toolchain install 1.95.0 --profile minimal --target aarch64-unknown-none-softfloat
 python3 -m tools.desktop
+# Démarrer la même session avec le pilote VirtIO GPU 2D
+python3 -m tools.desktop --graphics virtio-gpu
 ```
 
 Depuis la racine du clone, `python3 -m tools.x86` lance le banc PC. Pour vérifier le parcours du bureau et la conservation des données sur un disque de test dédié, lancer ces deux commandes.

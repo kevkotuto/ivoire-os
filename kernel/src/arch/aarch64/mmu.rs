@@ -93,6 +93,18 @@ pub fn bring_up(dtb_size: u32) -> Result<(), &'static str> {
         &[physical(addr_of!(__stack_guard)), physical(addr_of!(__exc_guard))],
         dtb_end,
     )?;
+    // The desktop image also boots in smaller VMs. Read the validated DTB through
+    // the transitional map so the final direct map ends at the actual RAM boundary.
+    #[cfg(feature = "desktop")]
+    let layout = {
+        let mut layout = layout;
+        let blob = crate::dtb::blob().ok_or("desktop memory tree missing")?;
+        let memory = crate::fdt::Fdt::parse(blob).and_then(|tree| tree.memory()).map_err(|_| "invalid desktop memory tree")?;
+        if memory.count != 1 { return Err("desktop requires one RAM bank"); }
+        let (base, size) = memory.regions[0];
+        layout.ram_end = pagetable::mapped_ram_end(base, size).ok_or("desktop RAM outside direct map")?;
+        layout
+    };
     // LLVM assumes two distinct objects never share an address and would fold this equality (release
     // builds did); the linker deliberately places PGTBL at __pgtbl_start, so hide the provenance.
     let base_va = black_box(addr_of!(__pgtbl_start)) as usize as u64;

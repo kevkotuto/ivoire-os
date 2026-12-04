@@ -9,8 +9,7 @@ use crate::{dtb, fdt};
 /// Largest zone tracked: 512 MiB. Anything above is reported as truncated, never silently dropped.
 pub const MAX_FRAMES: u64 = 131_072;
 const WORDS: usize = (MAX_FRAMES / 64) as usize;
-/// RAM that the MMU module identity-maps read/write (see `pagetable::RAM_*`).
-pub const MAPPED_RAM: (u64, u64) = (0x4000_0000, 0x4800_0000);
+use crate::arch::pagetable;
 
 static mut USED: [u64; WORDS] = [0; WORDS];
 static mut RESERVED: [u64; WORDS] = [0; WORDS];
@@ -47,6 +46,8 @@ pub struct Summary {
     pub reserved: u64,
     pub free: u64,
     pub truncated: u64,
+    #[cfg(feature = "desktop")]
+    pub verified_frame: u64,
 }
 
 #[derive(Debug)]
@@ -73,8 +74,13 @@ pub fn init() -> Result<Summary, InitError> {
         return Err(InitError::MemoryNodes(memory.count));
     }
     let (declared_base, declared_size) = memory.regions[0];
-    let declared_end = declared_base.checked_add(declared_size).ok_or(InitError::OutsideMappedRam)?;
-    let (base, end) = (declared_base.max(MAPPED_RAM.0), declared_end.min(MAPPED_RAM.1));
+    #[cfg(feature = "desktop")]
+    let (base, end) = (declared_base, pagetable::mapped_ram_end(declared_base, declared_size).ok_or(InitError::OutsideMappedRam)?);
+    #[cfg(not(feature = "desktop"))]
+    let (base, end) = {
+        let declared_end = declared_base.checked_add(declared_size).ok_or(InitError::OutsideMappedRam)?;
+        (declared_base.max(pagetable::RAM_BASE), declared_end.min(pagetable::RAM_END))
+    };
     if base >= end || base % FRAME != 0 {
         return Err(InitError::OutsideMappedRam);
     }
@@ -83,12 +89,10 @@ pub fn init() -> Result<Summary, InitError> {
     // Whatever the DTB declares beyond what is mapped and tracked is reported, never dropped silently.
     let truncated = (declared_size / FRAME).saturating_sub(tracked);
     // Safety: single CPU, called once at boot before any allocation; the statics are used by nothing else.
-    let allocator = unsafe {
+    let mut allocator = unsafe {
         FrameAllocator::new(base, tracked, &mut *addr_of_mut!(USED), &mut *addr_of_mut!(RESERVED), &mut *addr_of_mut!(POISONED))
     }
     .map_err(|_| InitError::Allocator)?;
-    // Safety: see above; the reference lives in the `ALLOCATOR` static for the rest of the boot.
-    let allocator = unsafe { &mut *addr_of_mut!(ALLOCATOR) }.insert(allocator);
     allocator.set_checks(!cfg!(feature = "missing-pmm-poison"), !cfg!(feature = "missing-double-free-check"));
     // The linker symbol is a virtual address; the allocator reserves physical frames.
     let image_end = core::ptr::addr_of!(__image_end) as usize as u64 - KERNEL_BASE;
@@ -96,9 +100,28 @@ pub fn init() -> Result<Summary, InitError> {
     for &(start, size) in &memory.reserved[..memory.reserved_count] {
         allocator.reserve(start, start.saturating_add(size));
     }
+    #[cfg(feature = "desktop")]
+    let verified_frame = {
+        // No other CPU or allocator can use this free page until ALLOCATOR is published.
+        // Exercise the highest available physical frame through the final hardware map.
+        let pa = (0..tracked).rev().map(|i| base + i * FRAME)
+            .find(|&pa| allocator.is_free(pa)).ok_or(InitError::Allocator)?;
+        if crate::arch::mmu::at_read(phys_to_virt(pa)) != Ok(pa)
+            || crate::arch::mmu::at_read(phys_to_virt(end)).is_ok() {
+            return Err(InitError::OutsideMappedRam);
+        }
+        DirectMap.fill(pa, 0xc51e_4a39_bb47_f108);
+        let verified = DirectMap.verify(pa, 0xc51e_4a39_bb47_f108);
+        DirectMap.fill(pa, 0);
+        if !verified { return Err(InitError::Allocator); }
+        pa
+    };
+    // Safety: initialized once before SMP and heap startup.
+    let allocator = unsafe { &mut *addr_of_mut!(ALLOCATOR) }.insert(allocator);
     Ok(Summary {
         base, end: base + tracked * FRAME, total: tracked, reserved: allocator.reserved_frames(),
         free: allocator.free_frames(), truncated,
+        #[cfg(feature = "desktop")] verified_frame,
     })
 }
 

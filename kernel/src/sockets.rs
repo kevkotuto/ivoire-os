@@ -230,7 +230,7 @@ pub fn accept(id: SockId) -> Result<Option<SockId>, u64> {
 }
 
 /// Start (or continue) connecting to `ip:port`. `Done(0)` once established, `Wait` while the handshake runs.
-pub fn connect(id: SockId, ip: [u8; 4], port: u16) -> Io {
+fn connect(id: SockId, ip: IpAddress, port: u16) -> Io {
     if port == 0 {
         return Io::Fail(sysabi::EINVAL);
     }
@@ -254,7 +254,7 @@ pub fn connect(id: SockId, ip: [u8; 4], port: u16) -> Io {
                     table.next_port = if port == 65535 { 49152 } else { port + 1 };
                     port
                 });
-                let remote = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::new(ip[0], ip[1], ip[2], ip[3])), port);
+                let remote = IpEndpoint::new(ip, port);
                 if stack.tcp_connect(handle, remote, local).is_err() {
                     stack.sockets.remove(handle);
                     return Io::Fail(sysabi::EINVAL);
@@ -381,7 +381,17 @@ pub extern "C" fn netd(_: usize) {
     }
     arch::irq_restore(saved);
 
+    #[cfg(feature = "server")]
+    let mut next_link_check = 0;
     while !NETD_STOP.load(SeqCst) {
+        #[cfg(feature = "server")]
+        if crate::net::interface_count() > 1 {
+            let now = crate::arch::timer::counter();
+            if now >= next_link_check {
+                crate::net::apply_link_policy();
+                next_link_check = now.saturating_add(crate::arch::timer::frequency() / 4);
+            }
+        }
         let saved = arch::irq_save();
         // Commit the sleep before allowing an IRQ to acknowledge a packet arriving after the poll.
         // The timer also covers TCP deadlines, unavailable IRQs, and RX stalled behind TX completions.
@@ -420,6 +430,8 @@ pub fn syscall(frame: &mut Frame) {
         sysabi::SYS_LISTEN => frame.x[0] = sys_listen(a0, a1),
         sysabi::SYS_ACCEPT => sys_accept(frame, a0),
         sysabi::SYS_CONNECT => sys_connect(frame, a0, a1, a2),
+        #[cfg(feature = "desktop-session")]
+        sysabi::SYS_CONNECT6 => sys_connect6(frame, a0, a1, a2),
         _ => frame.x[0] = err(sysabi::ENOSYS),
     }
 }
@@ -521,7 +533,30 @@ fn sys_connect(frame: &mut Frame, raw: u64, ip: u64, port: u64) {
             return;
         }
     };
-    match connect(id, ip.to_be_bytes(), port) {
+    connect_result(frame, id, IpAddress::Ipv4(Ipv4Address::from(ip.to_be_bytes())), port);
+}
+
+#[cfg(feature = "desktop-session")]
+fn sys_connect6(frame: &mut Frame, raw: u64, pointer: u64, port: u64) {
+    let Ok(port) = u16::try_from(port) else { frame.x[0] = err(sysabi::EINVAL); return; };
+    let target = with_current(|process| {
+        let id = socket_of(process, raw, rights::WRITE)?;
+        let mut bytes = [0; 16];
+        crate::uaccess::copy_from_user(&process.space, pointer, &mut bytes).map_err(|_| sysabi::EFAULT)?;
+        let address = smoltcp::wire::Ipv6Address::from(bytes);
+        if port == 0 || address.is_unspecified() || address.is_multicast() {
+            return Err(sysabi::EINVAL);
+        }
+        Ok((id, IpAddress::Ipv6(address)))
+    }).unwrap_or(Err(sysabi::EBADF));
+    match target {
+        Ok((id, address)) => connect_result(frame, id, address, port),
+        Err(errno) => frame.x[0] = err(errno),
+    }
+}
+
+fn connect_result(frame: &mut Frame, id: SockId, address: IpAddress, port: u16) {
+    match connect(id, address, port) {
         Io::Done(_) => frame.x[0] = 0,
         Io::Wait => park_on_io(frame, list_of(id)),
         Io::Fail(errno) => frame.x[0] = err(errno),

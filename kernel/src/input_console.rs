@@ -19,19 +19,31 @@ fn usage(code: u16) -> Option<u8> {
         42 => 0xe1,
         54 => 0xe5,
         57 => 0x2c,
-        58..=61 => 0x39 + (code - 58) as u8,
+        58..=64 => 0x39 + (code - 58) as u8,
         86 => 0x64,
+        87 => 0x44, // F11
         29 | 97 => 0xe0,
         103 => 0x52,
+        105 => 0x50,
+        106 => 0x4f,
         108 => 0x51,
         111 => 0x4c,
         96 => 0x58,
         100 => 0xe6,
+        56 => 0xe2,
+        125 | 126 => 0xe3,
+        217 => 0xf0, // Consumer Search mapped by virtio-input.
         _ => return None,
     })
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) const POINTER_WIDTH: i32 = crate::desktop_view::WIDTH as i32;
+#[cfg(feature = "desktop")]
+pub(crate) const POINTER_HEIGHT: i32 = crate::desktop_view::HEIGHT as i32;
+#[cfg(not(feature = "desktop"))]
 pub(crate) const POINTER_WIDTH: i32 = 800;
+#[cfg(not(feature = "desktop"))]
 pub(crate) const POINTER_HEIGHT: i32 = 480;
 
 struct Pointer {
@@ -46,10 +58,14 @@ pub struct Console {
     modifiers: [u8; 32],
     caps: bool,
     pointer: Pointer,
+    #[cfg(feature="desktop-session")]
+    selection: Option<crate::desktop_view::selection::Selection>,
     #[cfg(any(feature = "desktop", feature = "pi4-bureau"))]
     view: crate::desktop_view::View,
     #[cfg(feature = "desktop-session")]
     session: alloc::boxed::Box<crate::desktop_session::Session>,
+    #[cfg(feature = "desktop-session")]
+    recovery_result: alloc::string::String,
     line: [u8; 256],
     len: usize,
 }
@@ -62,11 +78,13 @@ impl Console {
         let lang = Language::French;
         let mut result = Self {
             lang,
+            #[cfg(feature="desktop-session")]
+            selection: None,
             keys: Keymap::new(Layout::French),
             modifiers: [0; 32],
             caps: false,
             pointer: if cfg!(any(feature = "desktop", feature = "pi4-bureau")) {
-                Pointer { x: 400, y: 240 }
+                Pointer { x: POINTER_WIDTH/2, y: POINTER_HEIGHT/2 }
             } else {
                 Pointer { x: 0, y: 0 }
             },
@@ -74,10 +92,14 @@ impl Console {
             view: crate::desktop_view::View::new(),
             #[cfg(feature = "desktop-session")]
             session: alloc::boxed::Box::new(crate::desktop_session::Session::new()),
+            #[cfg(feature = "desktop-session")]
+            recovery_result: alloc::string::String::new(),
             line: [0; 256],
             len: 0,
         };
         result.settings();
+        #[cfg(feature = "desktop-session")]
+        crate::desktop_view::boot_splash(3);
         #[cfg(any(feature = "desktop", feature = "pi4-bureau"))]
         result.redraw();
         result
@@ -127,14 +149,27 @@ impl Console {
 
     #[cfg(any(feature = "desktop", feature = "pi4-bureau"))]
     fn redraw(&mut self) {
+        #[cfg(feature = "desktop")]
+        crate::virtio_gpu::begin_frame();
+        #[cfg(feature="desktop-session")]
+        if let Some(selection)=self.selection.as_mut() {
+            if selection.draw(self.pointer.x as usize,self.pointer.y as usize) {crate::virtio_gpu::present();}
+            return;
+        }
         let english = self.lang == Language::English;
         let layout = self.layout_name();
         let text = core::str::from_utf8(&self.line[..self.len]).unwrap_or("");
         #[cfg(feature = "desktop-session")]
-        self.session.draw(&mut self.view, english, layout, text, (self.pointer.x, self.pointer.y));
+        if crate::boot_mode::menu() || crate::boot_mode::mode() == crate::boot_mode::TERMINAL {
+            crate::desktop_view::recovery_screen(crate::boot_mode::menu(), text, &self.recovery_result);
+        } else {
+            self.session.draw(&mut self.view, english, layout, text, (self.pointer.x, self.pointer.y));
+        }
         #[cfg(not(feature = "desktop-session"))]
         self.view
             .update(english, layout, text, (self.pointer.x, self.pointer.y));
+        #[cfg(feature="desktop")]
+        crate::virtio_gpu::present();
     }
 
     /// The input task remains the sole writer. The operation calls back only as its work progresses.
@@ -204,7 +239,7 @@ impl Console {
 
     fn text(&mut self, ch: char) {
         #[cfg(feature = "desktop-session")]
-        if self.session.text(ch) { return; }
+        if crate::boot_mode::mode() != crate::boot_mode::TERMINAL && self.session.text(ch) { return; }
         let mut buf = [0; 4];
         let bytes = ch.encode_utf8(&mut buf);
         if self.len + bytes.len() <= self.line.len() {
@@ -216,7 +251,7 @@ impl Console {
 
     fn erase(&mut self) {
         #[cfg(feature = "desktop-session")]
-        if self.session.backspace() { return; }
+        if crate::boot_mode::mode() != crate::boot_mode::TERMINAL && self.session.backspace() { return; }
         if let Some((index, _)) = core::str::from_utf8(&self.line[..self.len])
             .ok()
             .and_then(|s| s.char_indices().next_back())
@@ -227,6 +262,15 @@ impl Console {
     }
 
     fn submit(&mut self) {
+        #[cfg(feature = "desktop-session")]
+        if crate::boot_mode::mode() == crate::boot_mode::TERMINAL {
+            self.recovery_result = crate::boot_mode::diagnostic(self.contents());
+            uart::text("\n");
+            uart::text(&self.recovery_result);
+            uart::text("\n> ");
+            self.len = 0;
+            return;
+        }
         #[cfg(feature = "desktop-session")]
         if self.session.enter(self.lang == Language::English) { return; }
         uart::locked(|| {
@@ -249,6 +293,8 @@ impl Console {
 
     fn click(&mut self) {
         #[cfg(feature = "desktop-session")]
+        if crate::boot_mode::menu() || crate::boot_mode::mode() == crate::boot_mode::TERMINAL { return; }
+        #[cfg(feature = "desktop-session")]
         {
             use crate::desktop_view::Action;
             match self.session.click(self.pointer.x, self.pointer.y, self.lang == Language::English) {
@@ -268,10 +314,14 @@ impl Console {
     }
 
     fn key(&mut self, device: usize, usage: u8, value: i32) {
+        #[cfg(feature = "desktop-session")]
+        if value == 1 && crate::boot_mode::key(usage) { return; }
         let modifier = match usage {
             0xe1 => 1,
             0xe5 => 2,
             0xe6 => 4,
+            0xe2 => 16,
+            0xe3 => 32,
             0xe0 => 8,
             _ => 0,
         };
@@ -283,13 +333,31 @@ impl Console {
             }
             return;
         }
-        if value == 0 {
+        if value == 0 || value == 2 && usage == 0x44 {
             return;
         }
         #[cfg(feature = "desktop-session")]
         {
             let mods = self.modifiers.iter().fold(0, |a, b| a | b);
-            if self.session.special(usage, mods, self.lang == Language::English) {
+            if self.selection.is_some() {
+                if value==1 && usage==0x29 {
+                    self.selection=None;
+                    self.view.invalidate();
+                }
+                return;
+            }
+            if value==1 && usage==0x21 && matches!(mods & !3,32 | 8) && mods & 3 != 0 && self.session.unlocked() {
+                self.session.pointer_release();
+                self.selection=crate::desktop_view::selection::Selection::begin(&mut self.view);
+                if self.selection.is_some() {uart::text("IVOS_CAPTURE_SELECT\n");}
+                else {self.session.capture_result(Err(crate::sysabi::ENOMEM));}
+                return;
+            }
+            // HID reports physical keys. AZERTY's A is at the QWERTY Q position.
+            let shortcut = if self.keys.layout() == Layout::French && matches!(mods & !3, 8 | 32) {
+                match usage { 0x14 => 0x04, 0x04 => 0x14, _ => usage }
+            } else { usage };
+            if crate::boot_mode::mode() != crate::boot_mode::TERMINAL && self.session.special(shortcut, mods, self.lang == Language::English) {
                 self.keys.set_layout(self.keys.layout());
                 return;
             }
@@ -340,10 +408,34 @@ impl Console {
         }
     }
 
+    #[cfg(feature = "desktop-session")]
+    pub(crate) fn chrome_animating(&self) -> bool { self.view.dock_frame_due() || self.session.drop_animating() || self.session.shows_windows() && self.view.chrome_animating() }
+
+    #[cfg(feature = "desktop-session")]
+    pub(crate) fn dock_delay(&self) -> Option<u64> { self.view.dock_delay() }
+
+    #[cfg(feature = "desktop-session")]
+    pub(crate) fn command_running(&self) -> bool { self.session.command_running() }
+
+    #[cfg(feature = "desktop-session")]
+    pub(crate) fn poll_command(&mut self) -> bool { self.session.poll_command() }
+
+    #[cfg(feature = "desktop-session")]
+    pub(crate) fn monitor_is_open(&self) -> bool {
+        self.session.monitor_is_open() || self.session.settings_sampling()
+    }
+
+    #[cfg(feature = "desktop-session")]
+    pub(crate) fn sample_monitor(&mut self) -> bool {
+        self.session.sample_monitor(&mut self.view, self.lang == Language::English)
+    }
+
     /// Present the final state of all complete reports in this worker pass.
     #[cfg(feature = "desktop")]
     pub(crate) fn present_input(&mut self) {
         self.lang = Self::native_language();
+        #[cfg(feature = "desktop-session")]
+        if self.selection.is_none() {self.session.pointer_motion(self.pointer.x,self.pointer.y);}
         self.redraw();
     }
 
@@ -359,8 +451,30 @@ impl Console {
                 {
                     self.lang = Self::native_language();
                 }
+                #[cfg(feature = "desktop-session")]
+                if self.selection.is_some() && matches!(code,272..=274) {
+                    let (x,y)=(self.pointer.x as usize,self.pointer.y as usize);
+                    if code==272 && value==1 {self.selection.as_mut().unwrap().press(x,y);}
+                    if code==272 && value==0 {
+                        let result=self.selection.take().unwrap().finish(x,y);
+                        self.view.invalidate();
+                        if let Some(r)=result {
+                            uart::text(if r.is_ok() {"IVOS_CAPTURE_SAVED\n"} else {"IVOS_CAPTURE_FAILED\n"});
+                            self.session.capture_result(r);
+                        }
+                    }
+                    return;
+                }
+                #[cfg(feature="desktop-session")]
+                if code == 272 && value == 0 {
+                    self.session.pointer_motion(self.pointer.x,self.pointer.y);
+                    self.session.pointer_release();
+                }
                 if code == 272 && value == 1 {
                     self.click();
+                } else if code == 273 && value == 1 {
+                    #[cfg(feature = "desktop-session")]
+                    self.session.context_click(self.pointer.x, self.pointer.y);
                 } else if let Some(usage) = usage(code) {
                     self.key(device, usage, value);
                 }
@@ -369,8 +483,15 @@ impl Console {
         }
     }
 
+    #[cfg(feature="desktop-session")]
+    pub fn pointer_sample(&mut self){
+        if self.selection.is_none() {self.session.pointer_motion(self.pointer.x,self.pointer.y);}
+    }
+
     #[cfg(feature = "local-input")]
     pub fn disconnect(&mut self, device: usize) {
+        #[cfg(feature = "desktop-session")]
+        {self.session.pointer_release(); if self.selection.take().is_some(){self.view.invalidate();self.redraw();}}
         if let Some(modifiers) = self.modifiers.get_mut(device) {
             *modifiers = 0;
         }

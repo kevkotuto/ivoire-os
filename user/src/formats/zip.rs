@@ -23,9 +23,13 @@ struct Entry<'a> {
     size: usize,
     method: usize,
     crc: u32,
+    unix_kind: usize,
 }
 
-fn walk<'a>(data: &'a [u8], mut visit: impl FnMut(Entry<'a>)) -> Result<(), &'static str> {
+fn walk<'a>(
+    data: &'a [u8],
+    mut visit: impl FnMut(Entry<'a>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     let last = data.len().checked_sub(22).ok_or(BAD)?;
     let end = (last.saturating_sub(65535)..=last)
         .rev()
@@ -82,7 +86,12 @@ fn walk<'a>(data: &'a [u8], mut visit: impl FnMut(Entry<'a>)) -> Result<(), &'st
             size,
             method,
             crc,
-        });
+            unix_kind: if central[5] == 3 {
+                (u32le(central, 38)? >> 28) as usize
+            } else {
+                0
+            },
+        })?;
         central = central
             .get(46 + n + u16le(central, 30)? + u16le(central, 32)?..)
             .ok_or(BAD)?;
@@ -91,8 +100,11 @@ fn walk<'a>(data: &'a [u8], mut visit: impl FnMut(Entry<'a>)) -> Result<(), &'st
 }
 
 pub fn list(data: &[u8], visit: &mut impl FnMut(&[u8])) -> Result<(), &'static str> {
-    walk(data, |_| {})?;
-    walk(data, |entry| visit(entry.name))
+    walk(data, |_| Ok(()))?;
+    walk(data, |entry| {
+        visit(entry.name);
+        Ok(())
+    })
 }
 
 pub fn read(
@@ -107,6 +119,7 @@ pub fn read(
         if entry.name == name {
             duplicate |= found.replace(entry).is_some();
         }
+        Ok(())
     })?;
     if duplicate {
         return Err("nom ZIP ambigu");
@@ -115,6 +128,11 @@ pub fn read(
     if name.ends_with(b"/") {
         return Err("le membre ZIP est un repertoire");
     }
+    output(decode(&entry, scratch)?);
+    Ok(())
+}
+
+fn decode<'a>(entry: &Entry<'a>, scratch: &'a mut [u8]) -> Result<&'a [u8], &'static str> {
     let decoded = match entry.method {
         0 => entry.bytes,
         8 => {
@@ -140,6 +158,35 @@ pub fn read(
     if decoded.len() != entry.size || super::targz::crc32(decoded) != entry.crc {
         return Err("integrite ZIP invalide");
     }
-    output(decoded);
-    Ok(())
+    Ok(decoded)
+}
+
+/// Walk ordinary files and directories. Reject links/devices before creating an output.
+#[allow(dead_code)]
+pub fn extract<'a>(
+    data: &'a [u8],
+    scratch: &mut [u8],
+    mut save: impl FnMut(&'a [u8], bool, &[u8]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    walk(data, |entry| {
+        let directory = entry.name.ends_with(b"/");
+        if entry.unix_kind != 0 && entry.unix_kind != if directory { 4 } else { 8 } {
+            return Err("type de membre ZIP non pris en charge");
+        }
+        let name = entry.name.strip_suffix(b"/").unwrap_or(entry.name);
+        if !safe_name(name) || (directory && entry.size != 0) {
+            return Err("chemin ZIP invalide");
+        }
+        save(name, directory, decode(&entry, scratch)?)
+    })
+}
+
+pub fn safe_name(name: &[u8]) -> bool {
+    name.len() <= 255
+        && !name
+            .iter()
+            .any(|&b| b < 32 || b == 127 || b == b'\\' || b == b':')
+        && name
+            .split(|&b| b == b'/')
+            .all(|part| !part.is_empty() && part.len() <= 63 && part != b"." && part != b"..")
 }

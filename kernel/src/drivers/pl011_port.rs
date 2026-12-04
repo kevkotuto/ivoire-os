@@ -62,14 +62,14 @@ impl Port {
         true
     }
 
-    #[cfg(feature = "pi4-bench")]
+    #[cfg(any(feature = "pi4-bench", feature = "desktop-session"))]
     pub(crate) fn enable_receive(&self) {
         const RX_ENABLE: u32 = 1 << 9;
         // Safety: CONTROL is the aligned UARTCR register.
         self.write(CONTROL, unsafe { self.read(CONTROL) } | RX_ENABLE);
     }
 
-    #[cfg(feature = "pi4-bench")]
+    #[cfg(any(feature = "pi4-bench", feature = "desktop-session"))]
     pub(crate) fn try_read_byte(&self) -> Option<u8> {
         const RX_EMPTY: u32 = 1 << 4;
         const RX_ERRORS: u32 = 0xf << 8;

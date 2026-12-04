@@ -20,7 +20,14 @@ const L3_IMG: usize = 5;
 const L3_IMG2: usize = 6;
 
 pub const RAM_BASE: u64 = 0x4000_0000;
-pub const RAM_END: u64 = 0x4800_0000;
+pub const RAM_END: u64 = if cfg!(feature = "desktop") { 0x6000_0000 } else { 0x4800_0000 };
+
+/// Bound the direct map to complete 2 MiB blocks of firmware-declared RAM.
+pub fn mapped_ram_end(base: u64, size: u64) -> Option<u64> {
+    if base != RAM_BASE { return None; }
+    let end = base.checked_add(size)?.min(RAM_END) & !((1 << 21) - 1);
+    (end >= IMAGE_WINDOW_END).then_some(end)
+}
 /// The first 512 KiB of RAM hold the QEMU DTB and stay unmapped.
 pub const RESERVED_END: u64 = 0x4008_0000;
 /// The image, BSS, tables and stack must fit below this 4 MiB boundary (two level-3 tables).
@@ -74,6 +81,7 @@ pub struct Layout {
     guard_count: usize,
     /// End of the read-only DTB pages at the start of RAM (`RAM_BASE` = no DTB mapped).
     dtb_end: u64,
+    pub ram_end: u64,
 }
 
 impl Layout {
@@ -99,7 +107,7 @@ impl Layout {
             return Err("layout bounds out of order or outside the image window");
         }
         let empty = Region { start: 0, end: 0, perm: Perm::Unmapped };
-        let mut layout = Layout { regions: [empty; MAX_REGIONS], count: 0, guards: [0; MAX_GUARDS], guard_count: 0, dtb_end };
+        let mut layout = Layout { regions: [empty; MAX_REGIONS], count: 0, guards: [0; MAX_GUARDS], guard_count: 0, dtb_end, ram_end: RAM_END };
         if guards.len() > MAX_GUARDS {
             return Err("too many guard pages");
         }
@@ -152,7 +160,7 @@ impl Layout {
         if (RESERVED_END..IMAGE_WINDOW_END).contains(&page) {
             return self.regions().iter().find(|r| r.start <= page && page < r.end).map_or(Perm::Unmapped, |r| r.perm);
         }
-        if (IMAGE_WINDOW_END..RAM_END).contains(&page) {
+        if (IMAGE_WINDOW_END..self.ram_end).contains(&page) {
             return Perm::Rw;
         }
         Perm::Unmapped
@@ -239,7 +247,7 @@ pub fn build(tables: &mut [Table; TABLE_COUNT], base: u64, layout: &Layout) -> R
     put(&mut tables[L3_GIC][(GICC_PAGE >> 12) as usize & 511], page_descriptor(GICC_PAGE, Perm::Device));
     put(&mut tables[L2_RAM][0], table_descriptor(table_at(L3_IMG)));
     put(&mut tables[L2_RAM][1], table_descriptor(table_at(L3_IMG2)));
-    let blocks = (RAM_END - RAM_BASE) >> 21;
+    let blocks = (layout.ram_end - RAM_BASE) >> 21;
     for index in 2..blocks {
         put(&mut tables[L2_RAM][index as usize], block_descriptor(RAM_BASE + (index << 21), Perm::Rw));
     }
@@ -367,7 +375,7 @@ pub fn verify<F: Fn(u64) -> u64>(read: F, root: u64, layout: &Layout, empty_root
     let regime = Regime { ttbr0: Some(empty_root), ttbr1: root };
     let high = |pa: u64| translate(&read, &regime, KERNEL_BASE + pa);
     let mut page = RAM_BASE;
-    while page < RAM_END {
+    while page < layout.ram_end {
         match (high(page), layout.expected(page)) {
             (Walk::Fault { .. }, Perm::Unmapped) => {}
             (Walk::Mapped { pa, perm, .. }, expected) if pa == page && perm == expected && expected != Perm::Unmapped => {}
@@ -386,7 +394,7 @@ pub fn verify<F: Fn(u64) -> u64>(read: F, root: u64, layout: &Layout, empty_root
         }
     }
     for unmapped in [UART_PAGE - PAGE_SIZE, UART_PAGE + PAGE_SIZE, GICD_PAGE + PAGE_SIZE, GICC_PAGE - PAGE_SIZE,
-                     GICC_PAGE + PAGE_SIZE, RAM_END, 0x4000_0000 + 0x7f000] {
+                     GICC_PAGE + PAGE_SIZE, layout.ram_end, 0x4000_0000 + 0x7f000] {
         if !matches!(high(unmapped), Walk::Fault { .. }) {
             return Err("address expected unmapped is mapped");
         }
@@ -450,6 +458,25 @@ mod tests {
         move |address| {
             let offset = address - BASE;
             tables[(offset / PAGE_SIZE) as usize][((offset % PAGE_SIZE) / 8) as usize]
+        }
+    }
+
+    #[test]
+    fn firmware_ram_boundary_limits_both_translation_views() {
+        assert_eq!(mapped_ram_end(RAM_BASE, 128 << 20), Some(0x4800_0000));
+        assert_eq!(mapped_ram_end(RAM_BASE, 512 << 20), Some(RAM_END));
+        assert_eq!(mapped_ram_end(RAM_BASE, u64::MAX), None);
+        assert_eq!(mapped_ram_end(RAM_BASE, 3 << 20), None);
+        let mut layout = layout();
+        for size in [128, 512] {
+            layout.ram_end = mapped_ram_end(RAM_BASE, size << 20).unwrap();
+            let tables = build_tables(&layout);
+            let regime = Regime { ttbr0: None, ttbr1: BASE };
+            let read = reader(&tables);
+            let last = layout.ram_end - PAGE_SIZE;
+            assert_eq!(translate(&read, &regime, KERNEL_BASE + last), Walk::Mapped { pa: last, perm: Perm::Rw, level: 2 });
+            assert!(matches!(translate(&read, &regime, KERNEL_BASE + layout.ram_end), Walk::Fault {..}));
+            assert!(matches!(translate(&read, &regime, last), Walk::Fault {..}));
         }
     }
 

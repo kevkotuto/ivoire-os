@@ -34,6 +34,7 @@ pub const SYS_SOCKET: u64 = 24;
 pub const SYS_LISTEN: u64 = 25;
 pub const SYS_ACCEPT: u64 = 26;
 pub const SYS_CONNECT: u64 = 27;
+pub const SYS_CONNECT6: u64 = 38;
 pub const SYS_TRY_WAIT: u64 = 28;
 pub const SYS_FSYNC: u64 = 29;
 pub const SYS_SYSINFO: u64 = 30;
@@ -43,6 +44,7 @@ pub const SYS_VOLUME_EXPORT: u64 = 33;
 pub const SYS_GETRANDOM: u64 = 34;
 pub const SYS_ADMIN_SSH_CONFIG: u64 = 35;
 pub const SYS_LANGUAGE: u64 = 36;
+pub const SYS_IVLIB_SYMBOL: u64 = 37;
 pub const ADMIN_SSH_CONFIG_SIZE: usize = 320;
 
 pub const EPERM: i64 = -1;
@@ -89,9 +91,11 @@ pub mod open {
     pub const APPEND: u64 = 0x2000;
 }
 
+pub mod archive;
 pub mod argv;
 pub mod shparse;
 pub mod lines;
+pub mod http;
 pub mod locale;
 pub mod textutil;
 
@@ -378,6 +382,12 @@ pub fn connect(socket: u64, ip: [u8; 4], port: u16) -> i64 {
     syscall3(SYS_CONNECT, socket, u64::from(u32::from_be_bytes(ip)), u64::from(port))
 }
 
+/// Connect over the active IPv6 interface. The address bytes are in network order.
+pub fn connect6(socket: u64, address: &[u8; 16], port: u16) -> i64 {
+    syscall3(SYS_CONNECT6, socket, address.as_ptr() as u64, u64::from(port))
+}
+
+
 /// Read up to 256 entropy bytes without waiting. A short read is valid; retry `-EAGAIN` later.
 pub fn getrandom(buffer: &mut [u8]) -> i64 {
     syscall2(SYS_GETRANDOM, buffer.as_mut_ptr() as u64, buffer.len() as u64)
@@ -457,6 +467,10 @@ pub fn cap_close(handle: u64) -> i64 {
 
 pub fn brk(address: u64) -> i64 {
     syscall1(SYS_BRK, address)
+}
+
+pub fn ivlib_symbol(file: u64, name: &[u8]) -> i64 {
+    syscall3(SYS_IVLIB_SYMBOL, file, name.as_ptr() as u64, name.len() as u64)
 }
 
 pub fn abi_version() -> i64 {

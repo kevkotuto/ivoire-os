@@ -73,6 +73,8 @@ pub const SYS_VOLUME_EXPORT: u64 = 33;
 pub const SYS_GETRANDOM: u64 = 34;
 pub const SYS_ADMIN_SSH_CONFIG: u64 = 35;
 pub const SYS_LANGUAGE: u64 = 36;
+pub const SYS_IVLIB_SYMBOL: u64 = 37;
+pub const SYS_CONNECT6: u64 = 38;
 
 pub const TASK_SNAPSHOT_SLOTS: usize = 64;
 pub const TASK_SNAPSHOT_BYTES: usize = 64 + TASK_SNAPSHOT_SLOTS;

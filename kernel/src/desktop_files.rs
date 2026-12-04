@@ -129,7 +129,7 @@ fn directory(fs: &Fs, node: NodeId) -> Result<NodeId, FsError> {
     Ok(node)
 }
 
-fn ensure_home(fs: &mut Fs) -> Result<NodeId, FsError> {
+pub(crate) fn ensure_home(fs: &mut Fs) -> Result<NodeId, FsError> {
     let root = fs.root();
     match fs.lookup(root, HOME) {
         Ok(node) => directory(fs, node),
@@ -142,7 +142,7 @@ fn ensure_home(fs: &mut Fs) -> Result<NodeId, FsError> {
                 let _ = fs.write(
                     note,
                     0,
-                    "Bienvenue dans Ivoire OS.\nLe Classeur présente vos fichiers personnels.\n"
+                    "Bienvenue dans ivOS.\nLe Classeur présente vos fichiers personnels.\n"
                         .as_bytes(),
                 );
             }
@@ -269,6 +269,209 @@ fn preview_at(fs: &Fs, home: NodeId, path: &[u8]) -> Result<Vec<u8>, FsError> {
     let count = fs.read(node, 0, &mut data)?;
     data.truncate(count);
     Ok(data)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Transfer {
+    Copy,
+    Cut,
+}
+
+#[derive(PartialEq, Eq)]
+struct SavedNode {
+    parent: usize,
+    name: Vec<u8>,
+    kind: Kind,
+    bytes: Vec<u8>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct FileClip {
+    pub(crate) path: Vec<u8>,
+    pub(crate) mode: Transfer,
+    node: NodeId,
+    snapshot: Vec<SavedNode>,
+}
+
+/// Use an unused sibling name and keep the filename extension when space permits.
+fn duplicate_name(fs: &Fs, dir: NodeId, name: &[u8]) -> Result<Vec<u8>, FsError> {
+    let dot = name
+        .iter()
+        .rposition(|&b| b == b'.')
+        .filter(|i| *i != 0)
+        .unwrap_or(name.len());
+    let (stem, extension) = name.split_at(dot);
+    for index in 1..=tmpfs::MAX_ENTRIES + 1 {
+        let suffix = if index == 1 {
+            String::from(" (copie)")
+        } else {
+            alloc::format!(" (copie {index})")
+        };
+        let extension = if extension.len() + suffix.len() < NAME_MAX {
+            extension
+        } else {
+            &[]
+        };
+        let mut end = stem.len().min(NAME_MAX - suffix.len() - extension.len());
+        if let Ok(text) = core::str::from_utf8(stem) {
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+        }
+        let mut candidate = stem[..end].to_vec();
+        candidate.extend_from_slice(suffix.as_bytes());
+        candidate.extend_from_slice(extension);
+        match fs.lookup(dir, &candidate) {
+            Err(FsError::NotFound) => return Ok(candidate),
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(FsError::NoSpace)
+}
+
+impl FileClip {
+    fn capture(fs: &Fs, home: NodeId, path: &[u8], mode: Transfer) -> Result<Self, FsError> {
+        split_path(path)?;
+        let node = resolve(fs, home, path)?;
+        let mut snapshot = Vec::new();
+        if mode == Transfer::Copy {
+            // Parents precede their children, so both capture and restore avoid recursion.
+            let mut pending = alloc::vec![(node, 0, Vec::new())];
+            while let Some((id, parent, name)) = pending.pop() {
+                let stat = fs.stat(id)?;
+                let mut bytes = Vec::new();
+                if stat.kind == Kind::File {
+                    bytes.try_reserve_exact(stat.size).map_err(|_| FsError::NoSpace)?;
+                    bytes.resize(stat.size, 0);
+                    if fs.read(id, 0, &mut bytes)? != stat.size { return Err(FsError::Stale); }
+                } else {
+                    for index in (0..stat.size).rev() {
+                        let (child, _) = fs.readdir(id, index)?.ok_or(FsError::Stale)?;
+                        pending.push((fs.lookup(id, child)?, snapshot.len(), child.to_vec()));
+                    }
+                }
+                snapshot.push(SavedNode { parent, name, kind: stat.kind, bytes });
+            }
+        }
+        Ok(Self { path: path.to_vec(), mode, node, snapshot })
+    }
+
+    pub(crate) fn storage_bytes(&self) -> usize {
+        self.path.capacity() + self.snapshot.capacity() * core::mem::size_of::<SavedNode>()
+            + self.snapshot.iter().map(|node| node.bytes.capacity() + node.name.capacity()).sum::<usize>()
+    }
+
+    fn rename_at(
+        &self,
+        fs: &mut Fs,
+        home: NodeId,
+        name: &[u8],
+        commit: impl FnOnce(&Fs) -> Result<(), u64>,
+    ) -> Result<(), Error> {
+        let (parent_path, old) = split_path(&self.path)?;
+        validate_path(&join_path(parent_path, name))?;
+        let parent = resolve(fs, home, parent_path)?;
+        if fs.lookup(parent, old)? != self.node {
+            return Err(FsError::Stale.into());
+        }
+        if old == name {
+            return Ok(());
+        }
+        let moved = fs.move_entry(parent, old, parent, name)?;
+        if let Err(error) = commit(fs) {
+            fs.undo_move(moved);
+            return Err(Error::Commit(error));
+        }
+        Ok(())
+    }
+
+    /// Restore immutable copies or atomically move the original identity for a cut.
+    fn paste_at(
+        &self,
+        fs: &mut Fs,
+        home: NodeId,
+        destination: &[u8],
+        commit: impl FnOnce(&Fs) -> Result<(), u64>,
+    ) -> Result<(), Error> {
+        let (parent_path, name) = split_path(&self.path)?;
+        let target = directory(fs, resolve(fs, home, destination)?)?;
+        validate_path(&join_path(destination, name))?;
+        if destination == self.path
+            || destination
+                .strip_prefix(self.path.as_slice())
+                .is_some_and(|tail| tail.starts_with(b"/"))
+        {
+            return Err(FsError::BadPath.into());
+        }
+        match self.mode {
+            Transfer::Cut => {
+                let parent = resolve(fs, home, parent_path)?;
+                if fs.lookup(parent, name)? != self.node { return Err(FsError::Stale.into()); }
+                if parent == target {
+                    return Ok(());
+                }
+                let moved = fs.move_entry(parent, name, target, name)?;
+                if let Err(error) = commit(fs) {
+                    fs.undo_move(moved);
+                    return Err(Error::Commit(error));
+                }
+            }
+            Transfer::Copy => {
+                let sibling_name;
+                let name = if parent_path == destination && fs.lookup(target, name).is_ok() {
+                    sibling_name = duplicate_name(fs, target, name)?;
+                    &sibling_name
+                } else {
+                    name
+                };
+                let kind = self.snapshot[0].kind;
+                let copy = fs.create(target, name, kind)?;
+                let result = self.restore_snapshot(fs, copy)
+                    .map_err(Error::from)
+                    .and_then(|()| commit(fs).map_err(Error::Commit));
+                if let Err(error) = result {
+                    fs.unlink_tree(target, name)
+                        .expect("remove incomplete clipboard copy");
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_snapshot(&self, fs: &mut Fs, root: NodeId) -> Result<(), FsError> {
+        let mut restored = Vec::new();
+        restored.try_reserve_exact(self.snapshot.len()).map_err(|_| FsError::NoSpace)?;
+        for (index, item) in self.snapshot.iter().enumerate() {
+            let id = if index == 0 { root } else {
+                fs.create(restored[item.parent], &item.name, item.kind)?
+            };
+            if !item.bytes.is_empty() { fs.write(id, 0, &item.bytes)?; }
+            restored.push(id);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) fn capture(path: &[u8], mode: Transfer) -> Result<FileClip, u64> {
+    in_home(|fs, home| Ok(FileClip::capture(fs, home, path, mode)?))
+}
+
+#[cfg(not(test))]
+pub(crate) fn paste(clip: &FileClip, destination: &[u8]) -> Result<(), u64> {
+    in_home(|fs, home| clip.paste_at(fs, home, destination, commit_current))
+}
+
+#[cfg(not(test))]
+pub(crate) fn rename(clip: &FileClip, name: &[u8]) -> Result<(), u64> {
+    in_home(|fs, home| clip.rename_at(fs, home, name, commit_current))
+}
+
+#[cfg(not(test))]
+pub(crate) fn stat(path: &[u8]) -> Result<tmpfs::Stat, u64> {
+    in_home(|fs, home| Ok(fs.stat(resolve(fs, home, path)?)?))
 }
 
 fn read_bucket(fs: &Fs, bin: NodeId, key: &[u8]) -> Result<(NodeId, Vec<u8>, Kind), FsError> {
@@ -439,6 +642,11 @@ pub(crate) fn list(path: &[u8]) -> Result<Vec<Entry>, u64> {
 }
 
 #[cfg(not(test))]
+pub(crate) fn personal_node(path: &[u8]) -> Result<NodeId, u64> {
+    in_home(|fs, home| Ok(resolve(fs, home, path)?))
+}
+
+#[cfg(not(test))]
 pub(crate) fn preview(path: &[u8]) -> Result<Vec<u8>, u64> {
     in_home(|fs, home| Ok(preview_at(fs, home, path)?))
 }
@@ -521,6 +729,111 @@ mod tests {
         let file = fs.create(dir, name, Kind::File).unwrap();
         fs.write(file, 0, data).unwrap();
         file
+    }
+
+    #[test]
+    fn clipboard_copies_nested_bytes_and_moves_identity_across_persistence() {
+        let mut fs = Fs::new();
+        let home = ensure_home(&mut fs).unwrap();
+        let folder = fs.create(home, b"A", Kind::Dir).unwrap();
+        let source = write_file(&mut fs, folder, b"data.bin", &[0xab; 1400]);
+        let documents = fs.lookup(home, b"Documents").unwrap();
+        let clip = FileClip::capture(&fs, home, b"A", Transfer::Copy).unwrap();
+        assert_eq!(
+            clip.paste_at(&mut fs, home, b"A", |_| panic!()),
+            Err(FsError::BadPath.into())
+        );
+        let mut disk = Disk::new();
+        clip.paste_at(&mut fs, home, b"Documents", |fs| {
+            persist::commit(&mut disk, fs, 0).map(|_| ()).map_err(|_| 5)
+        })
+        .unwrap();
+        assert_eq!(
+            preview_at(&disk.load().0, home, b"Documents/A/data.bin").unwrap(),
+            [0xab; 1400]
+        );
+        let clone = resolve(&fs, home, b"Documents/A/data.bin").unwrap();
+        assert_ne!(clone, source);
+        let clip = FileClip::capture(&fs, home, b"A/data.bin", Transfer::Cut).unwrap();
+        assert_eq!(
+            clip.paste_at(&mut fs, home, b"Documents", |_| Err(5)),
+            Err(Error::Commit(5))
+        );
+        assert_eq!(resolve(&fs, home, b"A/data.bin"), Ok(source));
+        assert_eq!(fs.lookup(documents, b"data.bin"), Err(FsError::NotFound));
+        clip.paste_at(&mut fs, home, b"Documents", |_| Ok(()))
+            .unwrap();
+        assert_eq!(fs.lookup(documents, b"data.bin"), Ok(source));
+        assert_eq!(resolve(&fs, home, b"A/data.bin"), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn clipboard_rejects_replacements_and_collisions_and_removes_partial_copies() {
+        let mut fs = Fs::new();
+        let home = ensure_home(&mut fs).unwrap();
+        let file = write_file(&mut fs, home, b"a.txt", &[45; 1000]);
+        let clip = FileClip::capture(&fs, home, b"a.txt", Transfer::Copy).unwrap();
+        let before = fs.bytes();
+        assert_eq!(
+            clip.paste_at(&mut fs, home, b"Documents", |_| Err(5)),
+            Err(Error::Commit(5))
+        );
+        assert_eq!(fs.bytes(), before);
+        clip.paste_at(&mut fs, home, b"", |_| Ok(())).unwrap();
+        clip.paste_at(&mut fs, home, b"", |_| Ok(())).unwrap();
+        assert_eq!(
+            preview_at(&fs, home, b"a (copie 2).txt").unwrap(),
+            [45; 1000]
+        );
+        clip.paste_at(&mut fs, home, b"Documents", |_| Ok(()))
+            .unwrap();
+        assert_eq!(
+            clip.paste_at(&mut fs, home, b"Documents", |_| panic!()),
+            Err(FsError::Exists.into())
+        );
+        assert_eq!(
+            clip.rename_at(&mut fs, home, b".bac-ivoire", |_| panic!()),
+            Err(FsError::BadPath.into())
+        );
+        assert_eq!(
+            clip.rename_at(&mut fs, home, b"new", |_| Err(5)),
+            Err(Error::Commit(5))
+        );
+        assert_eq!(resolve(&fs, home, b"a.txt"), Ok(file));
+        clip.rename_at(&mut fs, home, b"new", |_| Ok(())).unwrap();
+        write_file(&mut fs, home, b"a.txt", b"replacement");
+        let target = fs.create(home, b"dest", Kind::Dir).unwrap();
+        clip.paste_at(&mut fs, home, b"dest", |_| Ok(())).unwrap();
+        assert_eq!(preview_at(&fs, target, b"a.txt").unwrap(), [45; 1000]);
+
+    }
+
+    #[test]
+    fn clipboard_preserves_versions_binary_bytes_and_empty_directories_after_deletion() {
+        let mut fs = Fs::new();
+        let home = ensure_home(&mut fs).unwrap();
+        let dir = fs.create(home, b"source", Kind::Dir).unwrap();
+        fs.create(dir, b"empty", Kind::Dir).unwrap();
+        let bytes: Vec<u8> = (0..12000).map(|i| (i % 256) as u8).collect();
+        let node = write_file(&mut fs, dir, b"image.bin", &bytes);
+        let first = FileClip::capture(&fs, home, b"source", Transfer::Copy).unwrap();
+        fs.truncate(node, 0).unwrap();
+        fs.write(node, 0, b"updated").unwrap();
+        let second = FileClip::capture(&fs, home, b"source", Transfer::Copy).unwrap();
+        assert!(first != second);
+        let cut = FileClip::capture(&fs, home, b"source", Transfer::Cut).unwrap();
+        fs.unlink_tree(home, b"source").unwrap();
+        write_file(&mut fs, home, b"source", b"unrelated");
+        assert_eq!(cut.paste_at(&mut fs, home, b"Documents", |_| panic!()), Err(FsError::Stale.into()));
+        first.paste_at(&mut fs, home, b"Documents", |_| Ok(())).unwrap();
+        let restored = resolve(&fs, home, b"Documents/source/image.bin").unwrap();
+        let mut actual = alloc::vec![0; bytes.len()];
+        assert_eq!(fs.read(restored, 0, &mut actual), Ok(bytes.len()));
+        assert_eq!(actual, bytes);
+        let empty = resolve(&fs, home, b"Documents/source/empty").unwrap();
+        assert_eq!(fs.readdir(empty, 0), Ok(None));
+        second.paste_at(&mut fs, home, b"", |_| Ok(())).unwrap();
+        assert_eq!(preview_at(&fs, home, b"source (copie)/image.bin").unwrap(), b"updated");
     }
 
     #[test]

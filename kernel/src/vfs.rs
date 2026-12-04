@@ -331,7 +331,7 @@ fn set_language(language: Language, authority: Option<NodeId>, progress: Option<
             Err(FsError::NotFound) => (fs.create(root, b"etc", Kind::Dir).map_err(fs_errno)?, true),
             Err(error) => return Err(fs_errno(error)),
         };
-        let result = write_language_file(fs, etc, language, progress);
+        let result = write_preference(fs, etc, b"langue", language.record(), progress);
         if result.is_ok() {
             locale::publish(language);
         } else if created {
@@ -342,14 +342,13 @@ fn set_language(language: Language, authority: Option<NodeId>, progress: Option<
     })
 }
 
-fn write_language_file(fs: &mut Fs, etc: NodeId, language: Language, progress: Option<&mut dyn FnMut()>) -> Result<(), u64> {
-    let bytes = language.record();
-    let (node, previous) = match fs.lookup(etc, b"langue") {
+fn write_preference(fs: &mut Fs, etc: NodeId, name: &[u8], bytes: &[u8], progress: Option<&mut dyn FnMut()>) -> Result<(), u64> {
+    let (node, previous) = match fs.lookup(etc, name) {
         Ok(node) => {
             let previous = read_whole_fs(fs, node)?;
             (node, Some(previous))
         }
-        Err(FsError::NotFound) => (fs.create(etc, b"langue", Kind::File).map_err(fs_errno)?, None),
+        Err(FsError::NotFound) => (fs.create(etc, name, Kind::File).map_err(fs_errno)?, None),
         Err(error) => return Err(fs_errno(error)),
     };
     let update = fs.write(node, 0, bytes).and_then(|_| fs.truncate(node, bytes.len())).map_err(fs_errno);
@@ -357,14 +356,35 @@ fn write_language_file(fs: &mut Fs, etc: NodeId, language: Language, progress: O
         if let Some(previous) = previous {
             // The same inode retains its buffer capacity, including after a truncation. These
             // operations restore the original byte count without needing more storage or memory.
-            fs.write(node, 0, &previous).expect("restore locale file contents");
-            fs.truncate(node, previous.len()).expect("restore locale file size");
+            fs.write(node, 0, &previous).expect("restore preference file contents");
+            fs.truncate(node, previous.len()).expect("restore preference file size");
         } else {
-            fs.unlink(etc, b"langue").expect("remove uncommitted locale file");
+            fs.unlink(etc, name).expect("remove uncommitted preference file");
         }
         return Err(errno);
     }
     Ok(())
+}
+
+pub(crate) fn network_preference(name: &[u8]) -> Result<Vec<u8>, u64> {
+    with_fs(|fs| {
+        let etc = fs.lookup(fs.root(), b"etc").map_err(fs_errno)?;
+        let node = fs.lookup(etc, name).map_err(fs_errno)?;
+        if fs.stat(node).map_err(fs_errno)?.size > 4096 {
+            return Err(sysabi::EINVAL);
+        }
+        read_whole_fs(fs, node)
+    })
+}
+
+pub(crate) fn set_network_preference(name: &[u8], bytes: &[u8]) -> Result<(), u64> {
+    if bytes.len() > 4096 {
+        return Err(sysabi::EINVAL);
+    }
+    with_fs(|fs| {
+        let etc = fs.lookup(fs.root(), b"etc").map_err(fs_errno)?;
+        write_preference(fs, etc, name, bytes, None)
+    })
 }
 
 fn disk_persistence(generation: u64) -> Persistence {
@@ -390,6 +410,21 @@ pub fn generation() -> u64 {
     with_fs(|_| match unsafe { PERSISTENCE } {
         Persistence::Writable(generation) | Persistence::ReadOnly(generation) => generation,
     })
+}
+
+/// Inspect the on-disk snapshot using the same checksum and tree validation as startup.
+#[cfg(feature = "desktop-session")]
+pub fn inspect_snapshot() -> alloc::string::String {
+    use crate::tmpfs::persist::{load, Load};
+    match load(&mut FsDisk::default()) {
+        Ok(Load::Empty) => "Volume vierge".into(),
+        Ok(Load::Loaded { generation, recovered, .. }) => {
+            if recovered { alloc::format!("Copie de secours vérifiée : génération {generation}") }
+            else { alloc::format!("Arborescence et CRC vérifiés : génération {generation}") }
+        }
+        Ok(Load::ReadOnly { generation, .. }) => alloc::format!("Lecture seule : génération {generation} vérifiée"),
+        Err(error) => alloc::format!("Vérification du volume impossible : {error:?}"),
+    }
 }
 
 /// Self-test hook: forget the in-memory tree and read the disk again (what a reboot does), returning the generation found.
@@ -457,6 +492,16 @@ pub fn bytes_used() -> usize {
 /// The whole content of a file (for `spawn_file`), or the errno.
 pub fn read_whole(id: NodeId) -> Result<Vec<u8>, u64> {
     with_fs(|fs| read_whole_fs(fs, id))
+}
+
+/// Size check and snapshot share the VFS lock.
+pub(crate) fn read_ivlib(id: NodeId) -> Result<Vec<u8>, u64> {
+    with_fs(|fs| {
+        if fs.stat(id).map_err(fs_errno)?.size > crate::ivlib::MAX_FILE {
+            return Err(sysabi::EINVAL);
+        }
+        read_whole_fs(fs, id)
+    })
 }
 
 fn read_whole_fs(fs: &Fs, id: NodeId) -> Result<Vec<u8>, u64> {

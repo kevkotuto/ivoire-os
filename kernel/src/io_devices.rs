@@ -28,6 +28,7 @@ pub fn report() {
             virtio::DEVICE_NET => ("network", "compiled"),
             virtio::DEVICE_BLOCK => ("block", "compiled"),
             virtio::DEVICE_ENTROPY => ("rng", "compiled"),
+            virtio::DEVICE_GPU => ("gpu-2d", if cfg!(feature="desktop") {"compiled"} else {"none"}),
             virtio::DEVICE_INPUT => {
                 name_len = device.input_config(INPUT_NAME, 0, &mut name);
                 let keyboard = device.input_has_event_bits(EV_KEY, [KEY_ENTER, KEY_A]);

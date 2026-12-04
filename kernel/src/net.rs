@@ -3,9 +3,10 @@
 //! transmitted frame is copied into a private buffer, so no caller memory is ever given to the device.
 //!
 //! No offloads are negotiated (no checksum offload, no TSO): every frame the stack emits is complete, every frame it receives is
-//! checked by software. The only feature taken besides `VIRTIO_F_VERSION_1` is `MAC`.
+//! checked by software. The driver requires MAC and reads the carrier only when STATUS is negotiated.
+use alloc::boxed::Box;
 use core::ptr::{copy_nonoverlapping, write_bytes};
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 use crate::arch;
 use crate::drivers::gicv2 as gic;
@@ -23,6 +24,8 @@ pub(crate) const QUEUE_SIZE: u16 = 16;
 const RX: u32 = 0;
 const TX: u32 = 1;
 const F_MAC: u32 = 1 << 5;
+const F_STATUS: u32 = 1 << 16;
+const TRANSPORTS: usize = 32;
 const IRQ_USED: u32 = 1;
 const IRQ_CONFIG: u32 = 2;
 
@@ -39,6 +42,7 @@ pub enum NetError {
 struct Net {
     mmio: u64,
     mac: [u8; 6],
+    has_link_status: bool,
     rx: VirtQueue<{ QUEUE_SIZE as usize }>,
     rx_avail_flags: u64,
     tx: VirtQueue<{ QUEUE_SIZE as usize }>,
@@ -55,7 +59,13 @@ struct Net {
     dropped: u64,
 }
 
-static mut NET: Option<Result<Net, NetError>> = None;
+// A transport retains ownership of its live DMA queues even while another is preferred.
+static mut NET: [Option<Result<Box<Net>, NetError>>; TRANSPORTS] = [const { None }; TRANSPORTS];
+static COUNT: AtomicUsize = AtomicUsize::new(usize::MAX);
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "server")]
+static PREFERRED: AtomicUsize = AtomicUsize::new(0);
+static PORT_IRQ: [AtomicU32; TRANSPORTS] = [const { AtomicU32::new(gic::SPURIOUS) }; TRANSPORTS];
 static NET_IRQ: AtomicU32 = AtomicU32::new(gic::SPURIOUS);
 
 fn buffer_pool(count: usize) -> Option<[u64; QUEUE_SIZE as usize]> {
@@ -73,9 +83,9 @@ fn buffer_pool(count: usize) -> Option<[u64; QUEUE_SIZE as usize]> {
     Some(out)
 }
 
-fn init() -> Result<Net, NetError> {
-    let base = virtio::find(virtio::DEVICE_NET).ok_or(NetError::NoDevice)?;
-    virtio::begin(base, F_MAC).map_err(|_| NetError::NoDevice)?;
+fn init(index: usize) -> Result<Net, NetError> {
+    let base = virtio::find_nth(virtio::DEVICE_NET, index).ok_or(NetError::NoDevice)?;
+    let features = virtio::begin_with_optional(base, F_MAC, F_STATUS).map_err(|_| NetError::NoDevice)?;
     let mut mac = [0u8; 6];
     for (i, byte) in mac.iter_mut().enumerate() {
         // The configuration space is byte-addressed; each read is one aligned 32-bit register (config generation not needed: static).
@@ -104,17 +114,26 @@ fn init() -> Result<Net, NetError> {
         *slot = i as u8;
     }
     Ok(Net {
-        mmio: base, mac, rx, rx_avail_flags, tx, rx_buffer, tx_buffer, tx_free, tx_free_count: QUEUE_SIZE as usize,
+        mmio: base, mac, has_link_status: features & F_STATUS != 0, rx, rx_avail_flags, tx, rx_buffer, tx_buffer, tx_free, tx_free_count: QUEUE_SIZE as usize,
         tx_used_by: [0; QUEUE_SIZE as usize], frames_received: 0, frames_sent: 0, dropped: 0,
     })
 }
 
 fn with_device<R>(body: impl FnOnce(&mut Net) -> Result<R, NetError>) -> Result<R, NetError> {
+    access_device(true, body)
+}
+
+fn access_device<R>(probe: bool, body: impl FnOnce(&mut Net) -> Result<R, NetError>) -> Result<R, NetError> {
+    access_index(ACTIVE.load(Relaxed), probe, body)
+}
+
+fn access_index<R>(index: usize, probe: bool, body: impl FnOnce(&mut Net) -> Result<R, NetError>) -> Result<R, NetError> {
+    if index >= TRANSPORTS { return Err(NetError::NoDevice); }
     let saved = arch::irq_save();
-    // Safety: single CPU, IRQs masked: the reference does not escape and nothing re-enters.
-    let slot = unsafe { &mut *core::ptr::addr_of_mut!(NET) };
-    if slot.is_none() {
-        *slot = Some(init());
+    // Each closure exclusively borrows a single transport until interrupts are restored.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(NET[index]) };
+    if probe && slot.is_none() {
+        *slot = Some(init(index).map(Box::new));
     }
     let result = match slot.as_mut() {
         Some(Ok(device)) => body(device),
@@ -231,6 +250,7 @@ pub fn enable_rx_irq() -> bool {
         if !gic::enable_spi(id, edge) {
             return Ok(false);
         }
+        PORT_IRQ[ACTIVE.load(Relaxed)].store(id, Relaxed);
         NET_IRQ.store(id, Relaxed);
         Dma.write_u16(device.rx_avail_flags, 0);
         Dma.fence();
@@ -240,10 +260,15 @@ pub fn enable_rx_irq() -> bool {
 
 /// Acknowledge our device before GIC EOI. Only a used-buffer notification wakes the worker.
 pub(crate) fn acknowledge_rx_irq(id: u32) -> Option<bool> {
-    if id != NET_IRQ.load(Relaxed) {
-        return None;
+    if id == NET_IRQ.load(Relaxed) {
+        return Some(with_device(|device| Ok(device.ack_pending() & IRQ_USED != 0)).unwrap_or(false));
     }
-    Some(with_device(|device| Ok(device.ack_pending() & IRQ_USED != 0)).unwrap_or(false))
+    // An inactive port can still signal a carrier change after its RX ring was silenced.
+    let count = COUNT.load(Relaxed);
+    if !(2..=TRANSPORTS).contains(&count) { return None; }
+    let index = PORT_IRQ[..count].iter().position(|irq| irq.load(Relaxed) == id)?;
+    let _ = access_index(index, false, |dev| Ok(dev.ack_pending()));
+    Some(false)
 }
 
 pub fn mac() -> Result<[u8; 6], NetError> {
@@ -275,10 +300,104 @@ pub fn counters() -> Result<(u64, u64, u64), NetError> {
     with_device(|device| Ok((device.frames_received, device.frames_sent, device.dropped)))
 }
 
+/// Observe existing traffic without starting a network driver in offline recovery.
+#[cfg(feature = "desktop-session")]
+pub(crate) fn observed_traffic() -> Option<(u64, u64)> {
+    access_device(false, |device| Ok((device.frames_received, device.frames_sent))).ok()
+}
+
 /// Free transmit buffers and free receive descriptors (leak checks).
 pub fn free_buffers() -> Result<(usize, u16), NetError> {
     with_device(|device| {
         device.reap_tx();
         Ok((device.tx_free_count, device.rx.free_descriptors()))
     })
+}
+
+
+/// Transport indices follow QEMU device declaration order (eth0 first).
+pub(crate) fn interface_count() -> usize {
+    let known = COUNT.load(Relaxed);
+    if known != usize::MAX { return known; }
+    let n = virtio::devices().map_or(0, |d| d.filter(|v| v.id == virtio::DEVICE_NET).count());
+    COUNT.store(n, Relaxed);
+    n
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn active_index() -> Option<usize> {
+    access_device(false, |_| Ok(ACTIVE.load(Relaxed))).ok()
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn preferred_index() -> Option<usize> {
+    let i = PREFERRED.load(Relaxed);
+    (i < interface_count()).then_some(i)
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn interface_link(index: usize) -> Option<bool> {
+    access_index(index, true, |dev| Ok(dev.has_link_status.then(||
+        virtio::reg_read(dev.mmio, mmio::CONFIG + 4) & (1 << 16) != 0))).ok().flatten()
+}
+
+#[cfg(feature = "server")]
+fn switch(index: usize) -> bool {
+    let Ok(mac) = access_index(index, true, |dev| Ok(dev.mac)) else { return false; };
+    if index == ACTIVE.load(Relaxed) { return true; }
+    let saved = arch::irq_save();
+    let irq_enabled = NET_IRQ.swap(gic::SPURIOUS, Relaxed) != gic::SPURIOUS;
+    let _ = access_device(false, |dev| {
+        Dma.write_u16(dev.rx_avail_flags, virtio::AVAIL_NO_INTERRUPT);
+        Dma.fence();
+        dev.ack_pending();
+        Ok(())
+    });
+    ACTIVE.store(index, Relaxed);
+    if irq_enabled { enable_rx_irq(); }
+    crate::netstack::refresh_link(mac);
+    arch::irq_restore(saved);
+    true
+}
+
+/// Prefer observed carrier over unknown. Keep current transport if every link is down.
+#[cfg(feature = "server")]
+pub(crate) fn apply_link_policy() {
+    let count = interface_count();
+    if count < 2 { return; }
+    let preferred = PREFERRED.load(Relaxed);
+    let mut unknown = None;
+    let mut selected = None;
+    for i in core::iter::once(preferred).chain((0..count).filter(|i| *i != preferred)) {
+        if access_index(i, true, |_| Ok(())).is_err() { continue; }
+        match interface_link(i) {
+            Some(true) => { selected = Some(i); break; }
+            None if unknown.is_none() => unknown = Some(i),
+            _ => (),
+        }
+    }
+    if let Some(i) = selected.or(unknown) { switch(i); }
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn select_interface(index: usize) -> bool {
+    if index >= interface_count() { return false; }
+    let Ok(mac) = access_index(index, true, |dev| Ok(dev.mac)) else { return false; };
+    if crate::vfs::set_network_preference(b"network-uplink", &mac).is_err() { return false; }
+    PREFERRED.store(index, Relaxed);
+    apply_link_policy();
+    true
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn restore_interface() {
+    let Ok(key) = crate::vfs::network_preference(b"network-uplink") else { return; };
+    if key.len() != 6 { return; }
+    for index in 0..interface_count() {
+        if access_index(index, true, |dev| Ok(dev.mac.as_slice() == key.as_slice())) == Ok(true) {
+            PREFERRED.store(index, Relaxed);
+            apply_link_policy();
+            break;
+        }
+    }
 }

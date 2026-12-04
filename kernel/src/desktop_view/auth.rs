@@ -1,34 +1,57 @@
 //! Credential form and early boot view for the local desktop.
 use super::{
-    BLUE, BUTTON, BUTTON_EDGE, Canvas, CursorBacking, Font, INK, MUTED, PAPER, Placement, Rect,
-    Shape, VisibleText, WHITE, WINDOW_EDGE, wallpaper_color,
+    BLUE, BUTTON, BUTTON_EDGE, Canvas, CursorBacking, Font, HEIGHT, INK, MUTED, PAPER, Placement,
+    Rect, Shape, VisibleText, WHITE, WIDTH, WINDOW_EDGE, wallpaper_color,
 };
 use crate::desktop_auth::Error;
 
-const X: usize = 242;
-const RIGHT: usize = 558;
-const FORM_WIDTH: usize = RIGHT - X;
-const FIELD_HEIGHT: usize = 38;
-const SETUP_CARD: Rect = Rect::new(214, 43, 372, 394);
-const LOGIN_CARD: Rect = Rect::new(214, 98, 372, 284);
-const STATUS_CARD: Rect = Rect::new(214, 156, 372, 164);
-const SETUP_BUTTON: Rect = Rect::new(X, 355, FORM_WIDTH, 40);
-const LOGIN_BUTTON: Rect = Rect::new(X, 285, FORM_WIDTH, 40);
+const WIDE: bool = WIDTH > 800;
+const CENTER: usize = WIDTH / 2;
+const SETUP_WIDTH: usize = if WIDE { 340 } else { 372 };
+const SETUP_HEIGHT: usize = if WIDE { 356 } else { 394 };
+const SETUP_CARD: Rect = Rect::new(
+    CENTER - SETUP_WIDTH / 2,
+    (HEIGHT - SETUP_HEIGHT) / 2,
+    SETUP_WIDTH,
+    SETUP_HEIGHT,
+);
+const X: usize = SETUP_CARD.x + if WIDE { 22 } else { 28 };
+const FORM_WIDTH: usize = SETUP_WIDTH - (X - SETUP_CARD.x) * 2;
+const RIGHT: usize = X + FORM_WIDTH;
+const FIELD_HEIGHT: usize = if WIDE { 34 } else { 38 };
+const FIRST_FIELD: usize = SETUP_CARD.y + if WIDE { 95 } else { 103 };
+const ROW_STEP: usize = if WIDE { 57 } else { 69 };
+const SETUP_BUTTON: Rect = Rect::new(
+    X,
+    SETUP_CARD.y + if WIDE { 267 } else { 312 },
+    FORM_WIDTH,
+    if WIDE { 36 } else { 40 },
+);
 const SETUP_FIELDS: &[(Field, Rect)] = &[
-    (Field::Username, Rect::new(X, 146, FORM_WIDTH, FIELD_HEIGHT)),
-    (Field::Password, Rect::new(X, 215, FORM_WIDTH, FIELD_HEIGHT)),
+    (
+        Field::Username,
+        Rect::new(X, FIRST_FIELD, FORM_WIDTH, FIELD_HEIGHT),
+    ),
+    (
+        Field::Password,
+        Rect::new(X, FIRST_FIELD + ROW_STEP, FORM_WIDTH, FIELD_HEIGHT),
+    ),
     (
         Field::Confirmation,
-        Rect::new(X, 284, FORM_WIDTH, FIELD_HEIGHT),
+        Rect::new(X, FIRST_FIELD + ROW_STEP * 2, FORM_WIDTH, FIELD_HEIGHT),
     ),
 ];
+const LOGIN_TOP: usize = if WIDE { HEIGHT / 2 - 18 } else { 269 };
+const LOGIN_CARD: Rect = Rect::new(CENTER - 185, LOGIN_TOP, 370, 199);
+const LOGIN_ROW: usize = LOGIN_TOP + 99;
+const LOGIN_BUTTON: Rect = Rect::new(CENTER + 72, LOGIN_ROW, 40, 40);
 const LOGIN_FIELDS: &[(Field, Rect)] =
-    &[(Field::Password, Rect::new(X, 225, FORM_WIDTH, FIELD_HEIGHT))];
+    &[(Field::Password, Rect::new(CENTER - 112, LOGIN_ROW, 178, 40))];
+const STATUS_CARD: Rect = Rect::new(CENTER - 186, (HEIGHT - 164) / 2 - 2, 372, 164);
 const ERROR: u32 = 0xa02a33;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Screen {
-    Loading,
     Setup,
     Login,
     Unavailable,
@@ -167,6 +190,7 @@ pub struct State<'a> {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Form {
+    minute: Option<u64>,
     screen: Screen,
     english: bool,
     username: VisibleText,
@@ -201,6 +225,9 @@ impl View {
             return;
         };
         let form = Form {
+            minute: (state.screen == Screen::Login)
+                .then(crate::desktop_clock::minute)
+                .flatten(),
             screen: state.screen,
             english,
             username: VisibleText::tail(state.username, FORM_WIDTH - 28, &canvas),
@@ -221,7 +248,7 @@ impl View {
             }
             None => Shape::Arrow,
         };
-        let placement = (form.screen != Screen::Loading).then(|| Placement::at(pointer, shape));
+        let placement = Some(Placement::at(pointer, shape));
         let new_surface = self.base != canvas.pixels.addr() || self.scale != canvas.scale;
         let new_screen = self.form.is_none_or(|old| old.screen != form.screen);
         if !new_surface && self.form == Some(form) {
@@ -241,7 +268,25 @@ impl View {
         } else if let Some(old) = self.pointer {
             self.backing.restore(&canvas, old);
         }
-        draw(&canvas, &form);
+        if form.screen == Screen::Login {
+            if new_surface
+                || new_screen
+                || self
+                    .form
+                    .is_none_or(|old| old.minute != form.minute || old.english != english)
+            {
+                let top = if WIDE { LOGIN_TOP - 150 } else { 44 };
+                canvas.restore_wallpaper(Rect::new(CENTER - 170, top, 340, 107));
+                if let Some(minute) = form.minute {
+                    let (time, date) = crate::desktop_clock::labels(minute, english);
+                    canvas.centered(CENTER, top + 26, &date, Font::Body, 0x494570);
+                    canvas.centered(CENTER, top + 94, &time, Font::Clock, 0x3d386d);
+                }
+            }
+            login(&canvas, &form);
+        } else {
+            draw(&canvas, &form);
+        }
         self.form = Some(form);
         self.pointer = placement;
         if let Some(next) = placement {
@@ -254,26 +299,117 @@ fn local(english: bool, en: &'static str, fr: &'static str) -> &'static str {
     if english { en } else { fr }
 }
 
+fn login(canvas: &Canvas, form: &Form) {
+    canvas.restore_wallpaper(LOGIN_CARD);
+    let badge = Rect::new(CENTER - 24, LOGIN_TOP + 6, 48, 48);
+    canvas.dock_shape(badge, 24, 0xe2def8, 0xffffff);
+    let initial = form
+        .username
+        .chars()
+        .next()
+        .unwrap_or('?')
+        .to_ascii_uppercase();
+    let mut utf8 = [0; 4];
+    canvas.centered(
+        CENTER,
+        LOGIN_TOP + 38,
+        initial.encode_utf8(&mut utf8),
+        Font::Body,
+        0x3c3869,
+    );
+    let width = form
+        .username
+        .chars()
+        .map(|ch| Font::Body.atlas(canvas.scale).glyph(ch).advance)
+        .sum::<usize>()
+        .div_ceil(canvas.scale);
+    // Pale lettering stays legible over both middle and lower wallpaper folds.
+    canvas.dock_shape(
+        Rect::new(CENTER - 10 - width / 2, LOGIN_TOP + 58, width + 20, 32),
+        16,
+        0x454879,
+        0x757aa7,
+    );
+    canvas.text(
+        CENTER - width / 2,
+        LOGIN_TOP + 80,
+        form.username.chars(),
+        Font::Body,
+        RIGHT,
+        WHITE,
+    );
+    let field = LOGIN_FIELDS[0].1;
+    let focused = form.focused == Field::Password && !form.busy;
+    canvas.dock_shape(
+        field,
+        20,
+        0xf6f3ff,
+        if focused { BLUE } else { BUTTON_EDGE },
+    );
+    if form.password_len == 0 {
+        canvas.label(
+            field.x + 14,
+            field.y + 25,
+            local(form.english, "Password", "Mot de passe"),
+            Font::Caption,
+            0x524f70,
+        );
+    } else {
+        for i in 0..form.password_len.min(16) {
+            canvas.dock_shape(
+                Rect::new(field.x + 15 + 9 * i, field.y + 18, 5, 5),
+                2,
+                INK,
+                INK,
+            );
+        }
+    }
+    if focused {
+        let caret = if form.password_len == 0 {
+            10
+        } else {
+            15 + 9 * form.password_len.min(16)
+        };
+        canvas.fill(Rect::new(field.x + caret, field.y + 13, 1, 14), BLUE);
+    }
+    let button = LOGIN_BUTTON;
+    let fill = if form.busy { 0x676685 } else { 0x474780 };
+    canvas.dock_shape(button, 20, fill, 0xaaaada);
+    canvas.fill(Rect::new(button.x + 12, button.y + 19, 14, 2), WHITE);
+    for i in 0..7 {
+        canvas.fill(Rect::new(button.x + 19 + i, button.y + 13 + i, 2, 2), WHITE);
+        canvas.fill(Rect::new(button.x + 19 + i, button.y + 25 - i, 2, 2), WHITE);
+    }
+    let (notice, _) = form.message.label(form.english);
+    if !notice.is_empty() {
+        canvas.dock_shape(
+            Rect::new(CENTER - 148, LOGIN_TOP + 148, 296, 28),
+            14,
+            0xf7f3ff,
+            0xece6ff,
+        );
+        canvas.centered(
+            CENTER,
+            LOGIN_TOP + 167,
+            notice,
+            Font::Caption,
+            if form.busy { MUTED } else { ERROR },
+        );
+    }
+}
+
 fn draw(canvas: &Canvas, form: &Form) {
     let card = form.screen.card();
     canvas.border(card, WINDOW_EDGE, PAPER);
     canvas.rounded_corners(card, 22, WINDOW_EDGE, [PAPER; 4], wallpaper_color);
     let english = form.english;
     let (heading, subtitle) = match form.screen {
-        Screen::Loading => (
-            local(english, "Starting desktop", "Ouverture du bureau"),
-            local(
-                english,
-                "Loading your local session…",
-                "Chargement de la session locale…",
-            ),
-        ),
         Screen::Setup => (
             local(english, "Create an account", "Créer un compte"),
             local(
                 english,
-                "Choose a password with 12 characters or more.",
-                "Choisissez au moins 12 caractères.",
+                "Use at least 12 characters.",
+                "Au moins 12 caractères.",
             ),
         ),
         Screen::Login => (local(english, "Sign in", "Connexion"), ""),
@@ -296,7 +432,7 @@ fn draw(canvas: &Canvas, form: &Form) {
     };
     let has_form = form.screen.button().is_some();
     let heading_y = match form.screen {
-        Screen::Setup => card.y + 43,
+        Screen::Setup => card.y + if WIDE { 38 } else { 43 },
         Screen::Login => card.y + 59,
         _ => card.y + 85,
     };

@@ -51,7 +51,7 @@ pub const SSHD: u64 = 50;
 #[cfg(feature = "ssh-admin")]
 pub const SSH_SESSION: u64 = 51;
 
-static TABLE: [&[u8]; 52] = [
+static TABLE: [&[u8]; 55] = [
     program!("hello_exit"),
     program!("child_probe"),
     program!("yield_then_exit"),
@@ -104,6 +104,9 @@ static TABLE: [&[u8]; 52] = [
     program!("exporter"),
     ssh_program!("sshd"),
     ssh_program!("ssh_session"),
+    program!("zip"),
+    program!("unzip"),
+    program!("mcp"),
 ];
 
 /// `(file name, ELF bytes)` of every program, in id order: the initial file system holds them as `/bin/<name>`.
@@ -111,7 +114,7 @@ pub fn all() -> impl Iterator<Item = (&'static str, &'static [u8])> {
     NAMES.iter().copied().zip(TABLE.iter().copied()).filter(|(_, bytes)| !bytes.is_empty())
 }
 
-static NAMES: [&str; 52] = ["hello_exit", "child_probe", "yield_then_exit", "spin", "wait_cap0", "recurse", "pipe_source", "pipe_filter", "pipe_sink", "pipe_reader", "file_first_byte", "echo_conn", "echod", "init", "sleep_long", "sh", "shd", "hello_println", "echo", "cat", "wc", "grep", "true", "false", "status", "ls", "sleep", "write_rodata", "bench_syscall", "bench_yield", "bench_pipe", "bench_file", "bench_mem", "bench_spawn", "head", "tail", "sort", "uniq", "cut", "tr", "tee", "cp", "mv", "rm", "mkdir", "stat", "lire", "versions", "taches", "exporter", "sshd", "ssh_session"];
+static NAMES: [&str; 55] = ["hello_exit", "child_probe", "yield_then_exit", "spin", "wait_cap0", "recurse", "pipe_source", "pipe_filter", "pipe_sink", "pipe_reader", "file_first_byte", "echo_conn", "echod", "init", "sleep_long", "sh", "shd", "hello_println", "echo", "cat", "wc", "grep", "true", "false", "status", "ls", "sleep", "write_rodata", "bench_syscall", "bench_yield", "bench_pipe", "bench_file", "bench_mem", "bench_spawn", "head", "tail", "sort", "uniq", "cut", "tr", "tee", "cp", "mv", "rm", "mkdir", "stat", "lire", "versions", "taches", "exporter", "sshd", "ssh_session", "zip", "unzip", "mcp"];
 
 pub fn program(id: u64) -> Option<&'static [u8]> {
     TABLE.get(usize::try_from(id).ok()?).copied().filter(|bytes| !bytes.is_empty())

@@ -15,10 +15,28 @@ mod input;
 mod input_console;
 #[cfg(feature = "desktop")]
 mod ramfb;
+#[cfg(feature="desktop")]
+mod virtio_gpu;
 #[cfg(feature = "desktop")]
 mod desktop_view;
 #[cfg(feature = "desktop-session")]
 mod desktop_auth;
+#[cfg(feature = "desktop-session")]
+mod desktop_capture;
+#[cfg(feature = "desktop-session")]
+mod desktop_network;
+#[cfg(feature = "desktop-session")]
+mod desktop_ipv6;
+#[cfg(feature = "desktop-session")]
+mod boot_mode;
+#[cfg(feature = "desktop-session")]
+mod desktop_tools;
+#[cfg(feature="desktop-session")]
+mod desktop_task_snapshot;
+#[cfg(feature = "desktop-session")]
+mod desktop_command;
+#[cfg(feature = "desktop-session")]
+mod desktop_clock;
 #[cfg(feature = "desktop-session")]
 mod desktop_files;
 #[cfg(feature = "desktop-session")]
@@ -34,10 +52,13 @@ mod slots;
 mod vmm;
 mod process;
 mod locale;
+#[cfg(feature = "desktop-session")]
+mod http_proxy;
 mod el0_tests;
 mod asid;
 mod aspace;
 mod elf;
+mod ivlib;
 mod caps;
 mod usercopy;
 mod procs;
@@ -291,6 +312,8 @@ fn after_mmu() -> &'static str {
                     uart::number("pmm_reserved_frames", summary.reserved);
                     uart::number("pmm_free_frames", summary.free);
                     uart::number("pmm_truncated_frames", summary.truncated);
+                    #[cfg(feature = "desktop")]
+                    uart::number("pmm_verified_frame", summary.verified_frame);
                     match smp_report {
                         Ok(report) => {
                             uart::number("smp_cpus_expected", report.expected as u64);

@@ -185,14 +185,21 @@ fn void_usage() {
     out_message(b"usage: see help\n");
 }
 
-fn run(session: &Session, path: &[u8]) -> i64 {
+fn run(session: &Session, path: &[u8], library: Option<&[u8]>) -> i64 {
     let file = session.open(path, open::READ | open::EXEC);
     if file < 0 {
         error(file);
         return 1;
     }
     let socket = initial_handle(SOCKET);
-    let child = spawn_file(session.spawner, file as u64, &[(socket, rights::READ | rights::WRITE)]);
+    let console = (socket, rights::READ | rights::WRITE);
+    let child = if let Some(path)=library {
+        let lib=session.open(path,open::READ | open::EXEC);
+        if lib<0 {cap_close(file as u64);error(lib);return 1}
+        let child=spawn_file(session.spawner,file as u64,&[console,(lib as u64,rights::READ | rights::EXEC)]);
+        cap_close(lib as u64);
+        child
+    } else {spawn_file(session.spawner,file as u64,&[console])};
     cap_close(file as u64);
     if child < 0 {
         error(child);
@@ -213,7 +220,7 @@ fn help(language: Language) {
     match language {
         Language::English => {
             out(b"builtins: help pwd cd uptime free sync write append run exit ejecter\n");
-            out(b"programs: echo cat ls wc grep sort uniq head tail cut tr tee cp mv rm mkdir stat lire exporter versions taches sleep true false status (see /bin); syntax: | ; && || < > >> $x $? x=1 'quotes'\n");
+            out(b"programs: echo cat ls wc grep sort uniq head tail cut tr tee cp mv rm mkdir stat zip unzip lire exporter versions taches sleep true false status (see /bin); syntax: | ; && || < > >> $x $? x=1 'quotes'\n");
             out(b"run <path> or run <name>@<version> (exact version in /apps)\n");
             out(b"a command reads nothing unless piped or redirected (< file); lines are limited to 1023 bytes\n");
             out(b"lang [fr|en] (alias: langue) shows or sets the session language. Programs inherit it. The keyboard is independent.\n");
@@ -221,7 +228,7 @@ fn help(language: Language) {
         }
         Language::French => {
             out("Commandes intégrées\nhelp pwd cd uptime free sync write append run exit ejecter lang\n".as_bytes());
-            out("Programmes dans /bin\necho cat ls wc grep sort uniq head tail cut tr tee cp mv rm mkdir stat lire exporter versions taches sleep true false status\n".as_bytes());
+            out("Programmes dans /bin\necho cat ls wc grep sort uniq head tail cut tr tee cp mv rm mkdir stat zip unzip lire exporter versions taches sleep true false status\n".as_bytes());
             out("Syntaxe\n| ; && || < > >> $x $? x=1 'guillemets simples'\n".as_bytes());
             out("Par exemple, echo bonjour | wc -w compte un mot. Lancez un programme avec run <chemin> ou run <nom>@<version> (version exacte dans /apps).\n".as_bytes());
             out("Une commande lit son entrée depuis un tube ou un fichier (< fichier). Une ligne accepte jusqu’à 1023 octets.\n".as_bytes());
@@ -286,7 +293,7 @@ fn language_command(session: &Session, args: &[&[u8]]) -> i64 {
 const BUILTINS: [&[u8]; 14] = [b"help", b"pwd", b"cd", b"uptime", b"free", b"sync", b"write", b"append", b"run", b"exit", b"quit", b"ejecter", b"lang", b"langue"];
 
 /// Commands that change the file system and so get write access to the working directory and the root.
-const WRITERS: [&[u8]; 5] = [b"cp", b"mv", b"rm", b"mkdir", b"tee"];
+const WRITERS: [&[u8]; 7] = [b"cp", b"mv", b"rm", b"mkdir", b"tee", b"zip", b"unzip"];
 
 /// Runs a builtin; the status, and false for `exit`.
 fn builtin(session: &mut Session, args: &[&[u8]]) -> (i64, bool) {
@@ -376,14 +383,17 @@ fn builtin(session: &mut Session, args: &[&[u8]]) -> (i64, bool) {
             if appversion::is_selector(rest) {
                 let mut path = [0u8; appversion::PATH_MAX];
                 if let Some(path) = appversion::resolve(rest, &mut path).filter(|_| args.len() == 2) {
-                    status = run(session, path);
+                    status = run(session, path, None);
                 } else {
                     message(b"run", b"usage: run <name>@<exact version>");
                     status = 2;
                 }
             } else {
                 // Preserve the original builtin status for explicit paths.
-                run(session, rest);
+                if args.get(2)==Some(&b"--lib".as_slice()) {
+                    if args.len()==4 {status=run(session,rest,Some(args[3]));}
+                    else{message(b"run",b"usage: run /app.ivo --lib /module.ivlib");status=2;}
+                }else{run(session, rest, None);}
             }
         }
         _ => return (0, false), // exit, quit
@@ -639,7 +649,9 @@ fn run_pipeline(session: &mut Session, line: &[u8], pipeline: &Pipeline) -> Flow
             }
             // Directories are read-only for a command, except the few that create or remove names.
             let dir_rights = if WRITERS.contains(&words[0]) { rights::READ | rights::WRITE | rights::DUP } else { rights::READ | rights::DUP };
-            let caps = [stdin, stdout, (socket, rights::WRITE), (arguments[k][0], rights::READ), (session.cwd, dir_rights), (session.root, dir_rights)];
+            // The native MCP server can create one child under CWD. Its root capability stays read-only.
+            let cwd_rights = if matches!(words[0], b"mcp" | b"/bin/mcp") { dir_rights | rights::WRITE } else { dir_rights };
+            let caps = [stdin, stdout, (socket, rights::WRITE), (arguments[k][0], rights::READ), (session.cwd, cwd_rights), (session.root, dir_rights)];
             if let Some(volume) = session.volume.filter(|_| words[..3] == [b"lire".as_slice(), b"--volume", b"@volume"]) {
                 libivoire::spawn(session.spawner, libivoire::program::LIRE,
                     &[caps[0], caps[1], caps[2], caps[3], caps[4], caps[5], (volume, rights::READ)])

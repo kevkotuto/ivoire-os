@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Corbeille">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#efe8f0"/>
+  <path d="m15 22 7 29q.6 3 4 3h13q3 0 4-3l6-29" fill="#bfaac7" stroke="#593e62" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="m22 21 3-12 10 3 1 10m-6 1 7-10 8 5-4 8" fill="#fffaf1" stroke="#593e62" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M14 23q18 5 36 0M24 32l3 13m5-12v13m8-14-3 13" fill="none" stroke="#593e62" stroke-width="2.8" stroke-linecap="round"/>
+</svg>

@@ -510,14 +510,15 @@ fn direct_map() -> bool {
     let mapped = [image, image + 0x1000, 0x4000_0000, 0x4020_0000, 0x4700_0000, 0x0900_0000, 0x0800_0000, 0x0801_0000]
         .iter()
         .all(|&pa| translates(pa));
-    let holes = [0x0900_1000, 0x4800_0000, 0x8000_0000].iter().all(|&pa| arch::mmu::at_read(phys_to_virt(pa)).is_err());
+    let Some(end) = memory::with_allocator(|global| global.end()) else { return false };
+    let holes = [0x0900_1000, end, 0x8000_0000].iter().all(|&pa| arch::mmu::at_read(phys_to_virt(pa)).is_err());
     // Content seen through the direct map is the content the allocator's memory model sees.
     let content = with_arena(2, |arena, mem| {
         let Ok(frame) = arena.alloc(mem) else { return false };
         mem.fill(frame, 0x1357_9bdf_0246_8ace);
         word(frame, 0) == 0x1357_9bdf_0246_8ace && arch::mmu::at_read(phys_to_virt(frame)) == Ok(frame)
     });
-    mapped && holes && content
+    mapped && holes && content && translates(end - FRAME)
 }
 
 fn dtb_header() -> bool {
@@ -531,7 +532,8 @@ fn dtb_header() -> bool {
 fn dtb_memory() -> bool {
     let Some(blob) = dtb::blob() else { return false };
     match fdt::Fdt::parse(blob).and_then(|tree| tree.memory()) {
-        Ok(memory) => memory.count == 1 && memory.regions[0] == (0x4000_0000, 0x800_0000) && memory.reserved_count == 0,
+        Ok(memory) => memory.count == 1 && memory.regions[0].0 == 0x4000_0000 && memory.reserved_count == 0
+            && if cfg!(feature = "desktop") { memory.regions[0].1 >= 4 << 20 } else { memory.regions[0].1 == 128 << 20 },
         Err(_) => false,
     }
 }
@@ -539,9 +541,11 @@ fn dtb_memory() -> bool {
 fn pmm_zone() -> bool {
     let (image_start, image_end) = (addr_of!(__image_start) as usize as u64 - KERNEL_BASE, addr_of!(__image_end) as usize as u64 - KERNEL_BASE);
     let (storage_low, storage_high) = memory::storage_bounds();
-    // Literals, not derived from the same symbols the implementation used (preset: 128 MiB at 0x40000000).
+    let Some(size) = dtb::blob().and_then(|blob| fdt::Fdt::parse(blob).ok()?.memory().ok()).map(|m| m.regions[0].1) else { return false; };
+    // Compare the live allocator to the independent firmware description and profile cap.
+    let expected_bytes = if cfg!(feature = "desktop") { size.min(512 << 20) & !((2 << 20) - 1) } else { size.min(128 << 20) };
     memory::with_allocator(|global| {
-        global.base() == 0x4000_0000 && global.frames() == 32768 && global.end() == 0x4800_0000
+        global.base() == 0x4000_0000 && global.frames() == expected_bytes / FRAME && global.end() == 0x4000_0000 + expected_bytes
             && global.reserved_frames() == (image_end - 0x4000_0000) / FRAME
             // Boot-time allocations (the VMM's tables, the idle thread's stack) account for the rest: a handful at most.
             && global.free_frames() + global.reserved_frames() <= global.frames()
@@ -558,11 +562,18 @@ fn pmm_zone() -> bool {
 fn pmm_exhaustion() -> bool {
     let image_end = addr_of!(__image_end) as usize as u64 - KERNEL_BASE;
     let Some(end) = memory::with_allocator(|global| global.end()) else { return false };
-    let frames = (end - image_end) / FRAME;
-    let (mut used, mut reserved, mut poisoned) = ([0u64; 512], [0u64; 512], [0u64; 512]);
-    if frames > 32768 {
-        return false;
+    // Use bounded stack bitmaps even when the desktop has 512 MiB.
+    let mut start = image_end;
+    while start < end {
+        let frames = ((end - start) / FRAME).min(32768);
+        if !exhaust_slice(start, frames) { return false; }
+        start += frames * FRAME;
     }
+    true
+}
+
+fn exhaust_slice(image_end: u64, frames: u64) -> bool {
+    let (mut used, mut reserved, mut poisoned) = ([0u64; 512], [0u64; 512], [0u64; 512]);
     let Ok(mut zone) = FrameAllocator::new(image_end, frames, &mut used, &mut reserved, &mut poisoned) else { return false };
     zone.set_checks(false, !cfg!(feature = "missing-double-free-check"));
     let mut mem = DirectMap;

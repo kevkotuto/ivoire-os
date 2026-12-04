@@ -25,7 +25,7 @@ PARK_POSITION = (330, 240)
 CURSOR_MARGIN = 23
 PREVIEW_BOX = 2 * CURSOR_MARGIN + 1
 ORANGE, WHITE, GREEN = (bytes.fromhex(rgb) for rgb in ("f57e20", "ffffff", "07805b"))
-BLACK = bytes.fromhex("111111")
+GRAPHITE = bytes.fromhex("666970")
 TRICOLOR = {ORANGE, WHITE, GREEN}
 CORNERS = ((0, 0), (799, 0), (799, 479), (0, 479))
 
@@ -155,14 +155,15 @@ class DesktopCursor(unittest.TestCase):
         top, bottom = min(y for _, y, _ in coordinates), max(y for _, y, _ in coordinates)
         if shape == "arrow":
             # The white outline can antialias into the background at fractional edges.
-            return (BLACK in colors and any(min(color) >= 245 for color in colors)
-                    and not {ORANGE, GREEN} & colors and 6 <= right - left <= 18 and 6 <= bottom - top <= 18)
+            return (GRAPHITE in colors and any(min(color) >= 245 for color in colors)
+                    and not {ORANGE, GREEN} & colors and 18 <= right - left <= 21 and 18 <= bottom - top <= 21)
         if shape == "text":
-            # A centered I-beam has two green end caps joined by the solid orange stem.
-            return (TRICOLOR.issubset(colors) and -6 <= left <= -4 and 3 <= right <= 5 and -9 <= top <= -7 and 6 <= bottom <= 8
-                    and any(y <= -6 and color == GREEN for _, y, color in coordinates)
-                    and any(y >= 5 and color == GREEN for _, y, color in coordinates)
-                    and any(x == y == 0 and color == ORANGE for x, y, color in coordinates))
+            ink = bytes.fromhex("242428")
+            # Curved branches above and below the stem, with a light central opening.
+            return (ink in colors and -5 <= left <= -3 and 2 <= right <= 4
+                    and -10 <= top <= -7 and 6 <= bottom <= 9
+                    and any(x < -1 and y <= -6 and color == ink for x,y,color in coordinates)
+                    and any(x > 1 and y >= 6 and color == ink for x,y,color in coordinates))
         if not TRICOLOR.issubset(colors) or not (13 <= right - left <= 19 and 13 <= bottom - top <= 19):
             return False
         bounds = (min(x for x, _, _ in delta), min(y for _, y, _ in delta),
@@ -192,7 +193,10 @@ class DesktopCursor(unittest.TestCase):
             ):
                 with self.subTest(corner=(x, y)):
                     outside = region(frame, x, y - inward_y, 1, 1)
-                    self.assertEqual(region(frame, x, y, 1, 1), outside)
+                    corner = region(frame, x, y, 1, 1)
+                    # The wallpaper gradient may cross a one-level RGB boundary
+                    # between these adjacent rows.
+                    self.assertLessEqual(max(abs(a-b) for a,b in zip(corner,outside)),1)
                     interior = region(frame, x + 13 * inward_x, y + 13 * inward_y, 1, 1)
                     self.assertEqual(interior, bytes.fromhex(fill) * ((frame[1] // 800) ** 2))
                     self.assertNotEqual(interior, outside)
@@ -230,15 +234,15 @@ class DesktopCursor(unittest.TestCase):
                 "the pointer move away from its initial position")
             move(qmp, PARK_POSITION, ARROW_POSITION)
             arrow = self.wait_frame(qmp, ppm,
-                lambda frame: self.matches_cursor(clean, frame, ARROW_POSITION, "arrow"), "the compact black arrow")
+                lambda frame: self.matches_cursor(clean, frame, ARROW_POSITION, "arrow"), "the rounded graphite arrow")
             # The lower-right area below the head is open, where the old pointer had its shaft.
-            self.assertEqual(region(arrow, ARROW_POSITION[0] + 8, ARROW_POSITION[1] + 14, 3, 3),
-                             region(clean, ARROW_POSITION[0] + 8, ARROW_POSITION[1] + 14, 3, 3))
+            self.assertEqual(region(arrow, ARROW_POSITION[0] + 10, ARROW_POSITION[1] + 17, 3, 3),
+                             region(clean, ARROW_POSITION[0] + 10, ARROW_POSITION[1] + 17, 3, 3))
             self.save_frame(arrow, ARROW_POSITION, "curseur-fleche")
 
             move(qmp, ARROW_POSITION, TEXT_POSITION)
             text = self.wait_frame(qmp, ppm,
-                lambda frame: self.matches_cursor(clean, frame, TEXT_POSITION, "text"), "the tricolor text cursor")
+                lambda frame: self.matches_cursor(clean, frame, TEXT_POSITION, "text"), "the curved text insertion cursor")
             self.assertEqual(cursor_region(text, ARROW_POSITION), cursor_region(clean, ARROW_POSITION))
             self.save_frame(text, TEXT_POSITION, "curseur-texte")
 
@@ -251,15 +255,15 @@ class DesktopCursor(unittest.TestCase):
             move(qmp, INITIAL_POSITION, ARROW_POSITION)
             reference = self.wait_frame(qmp, ppm,
                 lambda frame: self.matches_cursor(clean, frame, ARROW_POSITION, "arrow"), "the detached arrow")
-            black_pixels = sum(color == BLACK for _, _, color in self.cursor_delta(clean, reference, ARROW_POSITION))
+            graphite_pixels = sum(color == GRAPHITE for _, _, color in self.cursor_delta(clean, reference, ARROW_POSITION))
             position = ARROW_POSITION
             for corner in CORNERS:
                 with self.subTest(corner=corner):
                     move(qmp, position, corner)
                     corner_frame = self.wait_frame(qmp, ppm,
                         lambda frame: self.matches_cursor(clean, frame, corner, "arrow"), f"arrow at {corner}")
-                    visible = sum(color == BLACK for _, _, color in self.cursor_delta(clean, corner_frame, corner))
-                    self.assertGreaterEqual(visible, black_pixels * 0.9)
+                    visible = sum(color == GRAPHITE for _, _, color in self.cursor_delta(clean, corner_frame, corner))
+                    self.assertGreaterEqual(visible, graphite_pixels * 0.9)
                     after = serial.stat().st_size
                     click(qmp)
                     self.wait_serial(serial, "Clic gauche", after=after)

@@ -53,6 +53,7 @@ pub(crate) struct Process {
     /// `None` follows the current system default, including later changes to that default.
     language_override: Option<Language>,
     heap: sysabi::Heap,
+    libraries: alloc::vec::Vec<LoadedLibrary>,
     /// Identity in the process table (stable, unlike the thread id).
     id: ProcId,
     /// Children this process may still create; a child gets half of what remains (bounds recursion). A child that ends gives its
@@ -79,7 +80,7 @@ pub(crate) fn wake_io(list: u8) {
     IO_WAIT[usize::from(list)].wake_all();
 }
 
-fn with_pipes<R>(body: impl FnOnce(&mut PipeTable<MAX_PIPES>) -> R) -> R {
+pub(crate) fn with_pipes<R>(body: impl FnOnce(&mut PipeTable<MAX_PIPES>) -> R) -> R {
     let saved = arch::irq_save();
     // Safety: single CPU, IRQs masked; the reference does not escape `body`.
     let result = body(unsafe { &mut *core::ptr::addr_of_mut!(PIPES) });
@@ -91,7 +92,7 @@ pub fn pipes_used() -> usize {
     with_pipes(|table| table.used())
 }
 
-fn wake_pipe(slot: u8, wake: pipes::Wake) {
+pub(crate) fn wake_pipe(slot: u8, wake: pipes::Wake) {
     if wake.readers {
         wake_io(slot);
     }
@@ -245,7 +246,7 @@ fn create_with_language(
                 caps.for_each(|object, held| retain(object, held));
                 with_procs(|table| {
                     debug_assert!(table[tid as usize].is_none(), "a live process under a fresh tid");
-                    table[tid as usize] = Some(Process { space, tpidr: 0, caps, language_override, heap, id, budget, parent: None });
+                    table[tid as usize] = Some(Process { space, tpidr: 0, caps, language_override, heap, libraries: alloc::vec::Vec::new(), id, budget, parent: None });
                 });
                 Ok((tid, id))
             }
@@ -783,6 +784,84 @@ fn sys_spawn(args: [u64; 4]) -> u64 {
     spawn_bytes(raw_spawner, bytes, Some(program), list, count)
 }
 
+struct LoadedLibrary {
+    node: crate::tmpfs::NodeId,
+    base: u64,
+    exports: crate::ivlib::Exports,
+}
+
+/// Install one immutable code page for a validated library. The upper heap
+/// boundary is above every executable segment; the stack and guard remain intact.
+fn sys_ivlib_symbol(file: u64, name: u64, length: u64) -> u64 {
+    let Some(file) = sysabi::handle(file) else {
+        return err(sysabi::EBADF);
+    };
+    if length == 0 || length > crate::ivlib::MAX_NAME as u64 {
+        return err(sysabi::EINVAL);
+    }
+    let result = with_current(|p| -> Result<u64, u64> {
+        let node = match p.caps.require(Handle(file), rights::READ | rights::EXEC) {
+            Ok(Object::Node { slot, serial }) => crate::tmpfs::NodeId { slot, serial },
+            Ok(_) => return Err(sysabi::EBADF),
+            Err(e) => return Err(0u64.wrapping_sub(cap_error(e))),
+        };
+        let mut symbol = [0; crate::ivlib::MAX_NAME];
+        let symbol = &mut symbol[..length as usize];
+        crate::uaccess::copy_from_user(&p.space, name, symbol).map_err(|_| sysabi::EFAULT)?;
+        if let Some(lib) = p.libraries.iter().find(|lib| lib.node == node) {
+            return lib
+                .exports
+                .find(symbol)
+                .map(|offset| lib.base + offset)
+                .ok_or(sysabi::ENOENT);
+        }
+        if p.libraries.len() >= 4 {
+            return Err(sysabi::ENOMEM);
+        }
+        let base = p
+            .heap
+            .limit
+            .checked_add(p.libraries.len() as u64 * sysabi::PAGE)
+            .ok_or(sysabi::ENOMEM)?;
+        if base < crate::elf::USER_MIN
+            || base
+                .checked_add(sysabi::PAGE)
+                .is_none_or(|end| end > crate::elf::IMAGE_LIMIT)
+        {
+            return Err(sysabi::ENOMEM);
+        }
+        let bytes = crate::vfs::read_ivlib(node)?;
+        let image = crate::ivlib::parse(&bytes).ok_or(sysabi::EINVAL)?;
+        let offset = image.exports.find(symbol).ok_or(sysabi::ENOENT)?;
+        p.libraries.try_reserve(1).map_err(|_| sysabi::ENOMEM)?;
+        let frame = p
+            .space
+            .map_zeroed(base, Perm::UserRx)
+            .map_err(|_| sysabi::ENOMEM)?;
+        // Safety: the new frame belongs to this process and contains one page.
+        // parse bounds code to that page; only the kernel direct map writes it.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                image.code.as_ptr(),
+                crate::platform::phys_to_virt(frame) as *mut u8,
+                image.code.len(),
+            )
+        };
+        crate::aspace::sync_icache(frame);
+        p.libraries.push(LoadedLibrary {
+            node,
+            base,
+            exports: image.exports,
+        });
+        Ok(base + offset)
+    });
+    match result {
+        Some(Ok(value)) => value,
+        Some(Err(e)) => err(e),
+        None => err(sysabi::EBADF),
+    }
+}
+
 /// `spawn_file(spawner, file_handle, caps_ptr, count)`: like `spawn`, but the program is an ELF file the caller can read and
 /// execute (rights `READ|EXEC` on the file capability): a path is resolved by `openat`, never by `spawn`.
 fn sys_spawn_file(args: [u64; 4]) -> u64 {
@@ -1130,9 +1209,10 @@ fn syscall(frame: &mut Frame, esr: u64) {
         sysabi::SYS_CAP_CLOSE => frame.x[0] = sys_cap_close(frame.x[0]),
         sysabi::SYS_BRK => frame.x[0] = sys_brk(frame.x[0]),
         sysabi::SYS_SPAWN => frame.x[0] = sys_spawn([frame.x[0], frame.x[1], frame.x[2], frame.x[3]]),
+        sysabi::SYS_IVLIB_SYMBOL => frame.x[0] = sys_ivlib_symbol(frame.x[0],frame.x[1],frame.x[2]),
         sysabi::SYS_SPAWN_FILE => frame.x[0] = sys_spawn_file([frame.x[0], frame.x[1], frame.x[2], frame.x[3]]),
         n if (sysabi::SYS_OPENAT..=sysabi::SYS_FTRUNCATE).contains(&n) || matches!(n, sysabi::SYS_FSYNC | sysabi::SYS_VOLUME_EJECT | sysabi::SYS_VOLUME_EXPORT) => crate::vfs::syscall(frame),
-        n if (sysabi::SYS_SOCKET..=sysabi::SYS_CONNECT).contains(&n) => crate::sockets::syscall(frame),
+        n if (sysabi::SYS_SOCKET..=sysabi::SYS_CONNECT).contains(&n) || n == sysabi::SYS_CONNECT6 => crate::sockets::syscall(frame),
         sysabi::SYS_WAIT => sys_wait(frame, true),
         sysabi::SYS_TRY_WAIT => sys_wait(frame, false),
         sysabi::SYS_SLEEP_UNTIL => sys_sleep_until(frame),
