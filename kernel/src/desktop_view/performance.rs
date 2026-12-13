@@ -18,7 +18,7 @@ fn tabs(full: bool) -> (Rect, Rect) {
 
 fn metric_tab(index: usize, full: bool) -> Rect {
     if full {
-        let w = (super::WIDTH - 44) / 4;
+        let w = (super::ui_width() - 44) / 4;
         Rect::new(22 + w * index, 94, w - 8, 45)
     } else {
         Rect::new(134 + 134 * index, 157, 126, 39)
@@ -127,6 +127,12 @@ impl Performance {
         let now = Counters::read(millis);
         self.record(now);
         true
+    }
+
+    pub(crate) fn summary(&self,en:bool)->String {
+        let second=now_millis()/1000;
+        let metric=|i|self.value(second,i).map_or_else(||"…".into(),|v|quantity(v,i,en));
+        format!("CPU {}    {} {}    ·    q  {}",metric(0),name(1,en),metric(1),if en{"Quit"}else{"Quitter"})
     }
 
     fn record(&mut self, now: Counters) {
@@ -293,7 +299,7 @@ impl Canvas {
         total: usize,
         en: bool,
     ) {
-        self.fill(Rect::new(0, 0, super::WIDTH, super::HEIGHT), PAPER);
+        self.fill(Rect::new(0, 0, super::ui_width(), super::ui_height()), PAPER);
         self.task_tabs(en, p.metric.is_some(), true);
         if let Some(metric) = p.metric {
             self.task_graph(p, metric, en, true);
@@ -302,26 +308,29 @@ impl Canvas {
         let count = format!(
             "{total} {}",
             if en {
-                "user processes"
+                "active tasks"
             } else {
-                "processus utilisateurs"
+                "tâches"
             }
         );
-        self.label(super::WIDTH - 258, 68, &count, Font::Body, MUTED);
-        self.fill(Rect::new(22, 92, super::WIDTH - 44, 31), 0xe8ebf5);
+        self.label(super::ui_width() - 258, 68, &count, Font::Body, MUTED);
+        self.fill(Rect::new(22, 92, super::ui_width() - 44, 31), 0xe8ebf5);
         self.label(36, 113, "PID", Font::Caption, MUTED);
         self.label(
-            super::WIDTH / 3,
+            super::ui_width() / 3,
             113,
             if en { "State" } else { "État" },
             Font::Caption,
             MUTED,
         );
+        let service_x=super::ui_width()/2;
+        self.label(service_x,113,if en{"Service · wakeups"}else{"Service · réveils"},Font::Caption,MUTED);
         for (i, row) in rows.iter().enumerate() {
+            self.text(service_x,144+i*27,row.service.chars(),Font::Caption,super::ui_width()-32,INK);
             let y = 126 + i * 27;
             self.label(36, y + 18, &format!("{}", row.pid), Font::Body, INK);
-            self.label(super::WIDTH / 3, y + 18, row.state, Font::Body, INK);
-            self.fill(Rect::new(22, y + 26, super::WIDTH - 44, 1), DIVIDER);
+            self.label(super::ui_width() / 3, y + 18, row.state, Font::Body, INK);
+            self.fill(Rect::new(22, y + 26, super::ui_width() - 44, 1), DIVIDER);
         }
     }
 
@@ -353,7 +362,7 @@ impl Canvas {
             );
         }
         let chart = if full {
-            Rect::new(26, 203, super::WIDTH - 52, super::HEIGHT - 287)
+            Rect::new(26, 203, super::ui_width() - 52, super::ui_height() - 287)
         } else {
             Rect::new(144, 235, 510, 88)
         };

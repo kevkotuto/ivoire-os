@@ -18,11 +18,11 @@ from .arm64 import ROOT, TARGET, rust_tools
 LAB_SHELL_FEATURE = "lab-shell-insecure"
 RNG_TEST_FEATURE = "test-rng"
 SSH_ADMIN_FEATURE = "ssh-admin"
-USER_BUILD_FEATURES = {LAB_SHELL_FEATURE, RNG_TEST_FEATURE, SSH_ADMIN_FEATURE}
+USER_BUILD_FEATURES = {LAB_SHELL_FEATURE, RNG_TEST_FEATURE, SSH_ADMIN_FEATURE, "desktop-web"}
 LAB_SHELL_PROGRAMS = {"sh", "shd"}
 SSH_PROGRAMS = {"sshd", "ssh_session"}
 PROGRAMS = sorted(path.stem for path in (ROOT / "user/src/bin").glob("*.rs")
-                  if path.stem not in (LAB_SHELL_PROGRAMS | SSH_PROGRAMS | {"rng_probe"}))
+                  if path.stem not in (LAB_SHELL_PROGRAMS | SSH_PROGRAMS | {"rng_probe", "ivweb"}))
 PT_LOAD, PT_NOTE, PT_GNU_STACK = 1, 4, 0x6474e551
 PF_X, PF_W, PF_R = 1, 2, 4
 VERSION_CATALOG = "app-versions.tsv"

@@ -122,9 +122,8 @@ class DesktopSession(unittest.TestCase):
 
             with boot(1) as (q, marker, log):
                 snap(q,"creation-compte")
-                type_word(q,"test"); key(q,"ret")
-                type_word(q,password); key(q,"ret")
-                type_word(q,password); key(q,"ret")
+                from tests.test_desktop_auth import enroll
+                enroll(q, "test", password)
                 marker("DESKTOP_SESSION_OPEN")
                 settled(q); snap(q,"bureau")
                 # The dock and the upper wallpaper occupy visibly distinct regions.
@@ -144,11 +143,11 @@ class DesktopSession(unittest.TestCase):
                 marker("DESKTOP_TRASHED")
                 click(q,535,448); marker("DESKTOP_VIEW=bin")
                 settled(q); snap(q,"bac")
-                full_row = glyph_mask(q,name_box,bytes.fromhex("153254"))
+                full_row = glyph_mask(q,name_box,bytes.fromhex("232522"))
                 self.assertTrue(any(full_row))
                 click(q,395,380); settled(q)
                 key(q,"esc"); settled(q)
-                self.assertEqual(full_row,glyph_mask(q,name_box,bytes.fromhex("153254")))
+                self.assertEqual(full_row,glyph_mask(q,name_box,bytes.fromhex("232522")))
                 search(q,"bien"); settled(q)
                 self.assertNotEqual(document_name,glyph_mask(q,name_box,b"\xff"*3))
 
@@ -161,9 +160,9 @@ class DesktopSession(unittest.TestCase):
                 type_word(q,password); key(q,"ret")
                 marker("DESKTOP_SESSION_OPEN")
                 click(q,535,448); marker("DESKTOP_VIEW=bin"); settled(q)
-                self.assertEqual(full_row,glyph_mask(q,name_box,bytes.fromhex("153254")))
+                self.assertEqual(full_row,glyph_mask(q,name_box,bytes.fromhex("232522")))
                 click(q,580,380); marker("DESKTOP_RESTORED"); settled(q)
-                self.assertNotEqual(full_row,glyph_mask(q,name_box,bytes.fromhex("153254")))
+                self.assertNotEqual(full_row,glyph_mask(q,name_box,bytes.fromhex("232522")))
                 search(q,"bien")
                 self.assertEqual(document_name,glyph_mask(q,name_box,b"\xff"*3))
                 key(q,"ret"); marker("DESKTOP_VIEW=preview")

@@ -194,5 +194,10 @@ pub fn surface() -> Option<(*mut u32, usize, usize, usize)> {
     } else {
         staging
     };
+    #[cfg(all(feature="desktop-session",feature="desktop-3x"))]
+    if base != 0 && crate::virtio_gpu::active() {
+        let w = 2*crate::desktop_view::ui_width();
+        return Some((phys_to_virt(base) as *mut u32,w,w*3/5,w));
+    }
     (base != 0).then(|| (phys_to_virt(base) as *mut u32, WIDTH, HEIGHT, STRIDE))
 }

@@ -31,8 +31,20 @@ class Settings(unittest.TestCase):
                         q, round(x * 32767 / 799), round(y * 32767 / 479), state
                     )
 
-            def snap(q, name):
-                time.sleep(0.25)
+            def snap(q, name, *, panel=None):
+                # Wait for the actual panel to be presented. Escape and the
+                # next click can each schedule a separate desktop repaint.
+                if panel:
+                    box, fill = panel
+                    deadline = time.monotonic() + 4
+                    while True:
+                        frame = capture(q, folder / "view.ppm")
+                        if region(frame, *box).count(bytes.fromhex(fill)) > 1000:
+                            break
+                        self.assertLess(time.monotonic(), deadline, f"Missing panel {name}")
+                        time.sleep(.04)
+                else:
+                    time.sleep(0.25)
                 destination = Path(os.environ.get("IVOIRE_DESKTOP_CAPTURES", folder))
                 destination.mkdir(exist_ok=True, parents=True)
                 command(
@@ -46,15 +58,21 @@ class Settings(unittest.TestCase):
             with run_guest(launcher, tablet) as (q, serial, guest):
                 enroll(q)
                 wait_for(serial, OPEN, guest)
-                home = snap(q, "bureau")
-                click(q, 85, 449)
-                apps = snap(q, "applications")
+                home = snap(q, "bureau", panel=((16, 436, 72, 28), "1d1b19"))
+                click(q, 51, 449)
+                apps = snap(q, "applications", panel=((310, 260, 122, 42), "35312e"))
                 self.assertNotEqual(
                     region(home, 140, 216, 490, 146), region(apps, 140, 216, 490, 146)
                 )
                 key(q, "esc")
                 click(q, 709, 449)
-                quick = snap(q, "controles")
+                notices = snap(q,"notifications",panel=((444,297,328,50),"393635"))
+                click(q,756,314)
+                empty = snap(q,"notifications-empty")
+                self.assertNotEqual(region(notices,444,297,328,50),region(empty,444,297,328,50))
+                self.assertLess(region(empty,444,297,328,50).count(bytes.fromhex("393635")),100)
+                click(q,505,387)
+                quick = snap(q, "controles", panel=((600, 340, 80, 55), "fcfbff"))
                 self.assertNotEqual(
                     region(home, 542, 235, 200, 156), region(quick, 542, 235, 200, 156)
                 )
@@ -75,8 +93,8 @@ class Settings(unittest.TestCase):
                 click(q, 565, 258)
                 after = snap(q, "reglages-clavier")
                 self.assertNotEqual(
-                    region(keyboard, 496, 243, 188, 33),
-                    region(after, 496, 243, 188, 33),
+                    region(keyboard, 586, 243, 98, 33),
+                    region(after, 586, 243, 98, 33),
                 )
                 click(q, 145, 307)
                 clock = snap(q, "reglages-heure")

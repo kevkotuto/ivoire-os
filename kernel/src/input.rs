@@ -6,11 +6,15 @@ use core::sync::atomic::{
 };
 
 use crate::drivers::gicv2 as gic;
-use crate::input_console::{Console, POINTER_HEIGHT, POINTER_WIDTH};
+use crate::input_console::{Console, pointer_height, pointer_width};
 use crate::sched_core::NONE;
 use crate::virtio::{self, Dma};
 use crate::virtq::{self, Buffer, GuestMem, VirtQueue, mmio};
 use crate::{arch, sched, uart};
+
+#[cfg(feature = "desktop-session")]
+#[path = "multitouch.rs"]
+mod multitouch;
 
 const EVENT_QUEUE: u32 = 0;
 const STATUS_QUEUE: u32 = 1;
@@ -48,6 +52,8 @@ struct Input {
     frame: u64,
     events: VirtQueue<{ EVENT_COUNT as usize }>,
     absolute: Option<virtio::InputAbsAxes>,
+    #[cfg(feature = "desktop-session")]
+    touch: Option<alloc::boxed::Box<multitouch::Touch>>,
     // Reports may straddle snapshots of the used ring. Keep the incomplete
     // portion on this device until every event through SYN_REPORT arrives.
     report: [u64; EVENT_COUNT as usize],
@@ -115,7 +121,11 @@ fn ready(base: u64) -> bool {
 }
 
 impl Input {
-    fn attach(base: u64, slot: usize, absolute: Option<virtio::InputAbsAxes>) -> Result<Self, ()> {
+    fn attach(base: u64, device: &virtio::Device) -> Result<Self, ()> {
+        let slot = device.slot();
+        let absolute = device.input_abs_axes();
+        #[cfg(feature = "desktop-session")]
+        let touch = device.input_touch_axes().map(|axes| alloc::boxed::Box::new(multitouch::Touch::new(axes)));
         virtio::begin(base, 0)?;
         let frame = virtio::alloc_zeroed_frame().ok_or(())?;
         let status_ring = frame + STATUS_RING_OFFSET;
@@ -143,6 +153,8 @@ impl Input {
             frame,
             events,
             absolute,
+            #[cfg(feature = "desktop-session")]
+            touch,
             report: [0; EVENT_COUNT as usize],
             report_len: 0,
             report_lost: false,
@@ -196,6 +208,8 @@ impl Input {
                 if self.report_lost {
                     // There is no host key-state query here. Drop the damaged
                     // report and release this device's potentially stuck modifiers.
+                    #[cfg(feature = "desktop-session")]
+                    if let Some(touch) = &mut self.touch { touch.reset(); }
                     console.disconnect(self.slot);
                 } else {
                     self.deliver_report(console);
@@ -221,9 +235,17 @@ impl Input {
         }
     }
 
-    fn deliver_report(&self, console: &mut Console) {
+    fn deliver_report(&mut self, console: &mut Console) {
         let events = &self.report[..self.report_len];
-        if let Some(axes) = self.absolute {
+        #[cfg(feature = "desktop-session")]
+        let suppress = self.touch.as_mut().is_some_and(|touch| {
+            let (suppress, target) = touch.report(events);
+            if let Some(right) = target { console.swipe_space(right); }
+            suppress
+        });
+        #[cfg(not(feature = "desktop-session"))]
+        let suppress = false;
+        if let Some(axes) = self.absolute.filter(|_| !suppress) {
             // ABS values and buttons describe one synchronized tablet sample.
             // Cocoa can send the button first, followed by the coordinates.
             // Apply both axes before hit testing the ordered button events.
@@ -231,8 +253,8 @@ impl Input {
                 let code = (entry >> 16) as u16;
                 let value = (entry >> 32) as i32;
                 let logical = match code {
-                    0 => absolute_position(axes.x, value, POINTER_WIDTH),
-                    1 => absolute_position(axes.y, value, POINTER_HEIGHT),
+                    0 => absolute_position(axes.x, value, pointer_width()),
+                    1 => absolute_position(axes.y, value, pointer_height()),
                     _ => continue,
                 };
                 console.event(self.slot, EV_ABS, code, logical);
@@ -307,6 +329,8 @@ pub fn start() {
 }
 
 extern "C" fn run(_: usize) {
+    #[cfg(feature="desktop-session")]
+    sched::register_service(crate::sched_core::Service::Input);
     let Some(devices) = virtio::devices() else {
         return;
     };
@@ -318,7 +342,7 @@ extern "C" fn run(_: usize) {
         if inputs.try_reserve(1).is_err() {
             break;
         }
-        match Input::attach(base, device.slot(), device.input_abs_axes()) {
+        match Input::attach(base, &device) {
             Ok(input) => inputs.push(input),
             Err(()) => mark_failed(base),
         }
@@ -368,7 +392,8 @@ extern "C" fn run(_: usize) {
                 crate::desktop_task_snapshot::publish(now_ms);
                 console.sample_monitor()
             } else {false};
-            if (console.poll_command() || console.chrome_animating() || due || minute != displayed_minute) && reports == 0 { console.present_input(); }
+            let changed=console.poll_command() || due || minute!=displayed_minute;
+            if reports==0 && (changed || console.chrome_animating()) && (changed || !console.transition_tick()){ console.present_input(); }
             monitor_second = second;
             displayed_minute = minute;
         }
@@ -383,6 +408,8 @@ extern "C" fn run(_: usize) {
         if inputs.is_empty() {
             break;
         }
+        #[cfg(feature = "desktop-session")]
+        let audio_active = crate::virtio_sound::poll();
         // Do the expensive work with IRQs enabled. Then compare the IRQ sequence and commit the
         // sleep with IRQs masked so an IRQ racing the previous drain cannot leave a full queue asleep.
         let saved = arch::irq_save();
@@ -397,6 +424,8 @@ extern "C" fn run(_: usize) {
         let delay = if console.command_running() { delay.min(2) } else { delay };
         #[cfg(feature = "desktop-session")]
         let delay = if console.chrome_animating() { delay.min(1) } else { console.dock_delay().map_or(delay, |ticks| delay.min(ticks)) };
+        #[cfg(feature = "desktop-session")]
+        let delay = if audio_active { delay.min(1) } else { delay };
         let alive = rerun || sched::sleep_ticks(delay);
         arch::irq_restore(saved);
         if !alive {

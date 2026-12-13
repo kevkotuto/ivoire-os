@@ -75,7 +75,7 @@ class Fullscreen(unittest.TestCase):
                 mouse(399,479)
                 hidden_dock=pixels((247,430,120,22))
                 mouse(720,352)
-                self.assertEqual(hidden_dock,pixels((247,430,120,22)))
+                self.assertNotEqual(hidden_dock,pixels((247,430,120,22)))
                 key(q,"esc")
                 self.assertEqual(normal,pixels(box))
                 # Restore the exact maximized geometry with the second F11.
@@ -88,7 +88,7 @@ class Fullscreen(unittest.TestCase):
                 self.assertEqual(maximized,pixels(box))
                 press_shortcut(q,"ctrl","t")
                 wait_for(log,b"DESKTOP_VIEW=terminal",guest)
-                prompt=(17,432,355,35)
+                prompt=(17,2,355,27)
                 old=pixels(prompt)
                 key(q,"f11")
                 before=pixels(prompt)

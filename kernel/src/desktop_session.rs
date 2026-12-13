@@ -10,7 +10,7 @@ use desktop_view::file_tabs::{FileTabs, TabHit};
 use desktop_view::windows::{App, Layout as WindowLayout, Windows};
 use alloc::{
     boxed::Box,
-    string::{String, ToString},
+    string::String,
     vec::Vec,
 };
 use zeroize::Zeroize;
@@ -65,18 +65,24 @@ struct Gate {
     username: String,
     password: Secret,
     confirmation: Secret,
+    pin: Secret,
+    profile: desktop_auth::Profile,
 }
 
 impl Gate {
     fn new() -> Self {
         let status = desktop_auth::status();
         let field = if matches!(status, Status::Absent) {
-            Field::Username
+            Field::Language
+        } else if matches!(&status,Status::Enrolled(a) if matches!(a.mode(),desktop_auth::Mode::Choice(_))){
+            Field::Pin
         } else {
             Field::Password
         };
         Self {
             view: Box::new(auth::View::new()),
+            profile:match &status{Status::Enrolled(a)=>a.profile(),_=>desktop_auth::Profile::default()},
+            pin:Secret::new(),
             status,
             field,
             message: Message::None,
@@ -86,6 +92,9 @@ impl Gate {
         }
     }
 
+    fn mode(&self)->desktop_auth::Mode{
+        match &self.status{ Status::Enrolled(a)=>a.mode(),_=>desktop_auth::Mode::Password }
+    }
     fn screen(&self) -> Screen {
         match self.status {
             Status::Absent => Screen::Setup,
@@ -97,70 +106,115 @@ impl Gate {
 
     fn draw(&mut self, english: bool, pointer: (i32, i32), busy: bool) {
         let state = State {
-            screen: self.screen(),
+            screen: self.screen(), mode:self.mode(),
             username: match &self.status {
                 Status::Enrolled(account) => account.username(),
                 _ => &self.username,
             },
-            password_len: self.password.value().chars().count(),
+            profile:self.profile,
+            password_len: if self.field==Field::Pin { self.pin.len }else{self.password.value().chars().count()},
             confirmation_len: self.confirmation.value().chars().count(),
             focused: self.field,
             message: self.message,
             busy: busy.then_some(0),
         };
-        self.view.update(english, state, pointer);
+        self.view.update(if state.screen==Screen::Setup{self.profile.english}else{english}, state, pointer);
     }
 
-    fn cycle(&mut self, reverse: bool) {
-        if !matches!(self.status, Status::Absent) {
-            return;
+    fn choose(&mut self,i:u8){
+        self.message=Message::None;
+        match self.field {
+            Field::Language=>self.profile.english=i!=0,
+            Field::Keyboard=>self.profile.us=i!=0,
+            Field::Avatar=>self.profile.avatar=i%6,
+            _=>{}
         }
-        self.field = match (self.field, reverse) {
-            (Field::Username, false) | (Field::Confirmation, true) => Field::Password,
-            (Field::Password, false) | (Field::Username, true) => Field::Confirmation,
-            _ => Field::Username,
+    }
+    fn cycle(&mut self,reverse:bool){
+        if matches!(self.mode(),desktop_auth::Mode::Choice(_)){
+            self.message=Message::None;
+            self.password.clear();
+            self.pin.clear();
+            self.field=if self.field==Field::Pin{Field::Password}else{Field::Pin};
+            return
+        }
+        let i=match self.field{
+            Field::Language=>!self.profile.english as u8,
+            Field::Keyboard=>!self.profile.us as u8,
+            Field::Avatar=>(self.profile.avatar+if reverse{5}else{1})%6,
+            _=>return
+        };
+        self.choose(i);
+    }
+    fn back(&mut self){
+        use Field::*;
+        self.message=Message::None;
+        self.field=match self.field{
+            Language=>Language, Keyboard=>Language,Username=>Keyboard,
+            Password if matches!(self.status,Status::Absent)=>{self.password.clear();Username},
+            Password=>Password,
+            Confirmation=>{self.confirmation.clear();self.password.clear();Password},
+            Pin=>{self.pin.clear();self.password.clear();Password},
+            ConfirmPin=>{self.confirmation.clear();self.pin.clear();Pin},
+            Avatar=>{self.pin.clear();Pin},
+            Finish=>Avatar,
         };
     }
-
-    fn submit(&mut self, english: bool, pointer: (i32, i32)) -> bool {
-        match self.status {
-            Status::Absent if self.password.slice() != self.confirmation.slice() => {
-                self.confirmation.clear();
-                self.field = Field::Confirmation;
-                self.message = Message::PasswordsDiffer;
-            }
-            Status::Absent => {
-                self.message = Message::Preparing;
-                self.draw(english, pointer, true);
-                let result = desktop_auth::enroll(&self.username, self.password.slice());
-                self.password.clear();
-                self.confirmation.clear();
-                match result {
-                    Ok(_) => return true,
-                    Err(error) => {
-                        self.message = Message::Error(error);
-                        self.field = if matches!(error, desktop_auth::Error::InvalidUsername) {
-                            Field::Username
-                        } else {
-                            Field::Password
-                        };
+    fn submit(&mut self,english:bool,pointer:(i32,i32))->bool{
+        use Field::*;
+        use desktop_auth::Error;
+        self.message=Message::None;
+        match &self.status{
+            Status::Absent=>{
+                self.field=match self.field{
+                    Language=>Keyboard, Keyboard=>Username,
+                    Username if !desktop_auth::valid_username(self.username.as_bytes())=>{self.message=Message::Error(Error::InvalidUsername);Username},
+                    Username=>Password,
+                    Password if !desktop_auth::valid_password(self.password.slice())=>{self.message=Message::Error(Error::InvalidPassword);Password},
+                    Password=>Confirmation,
+                    Confirmation=>{
+                        let ok=self.password.slice()==self.confirmation.slice();
+                        self.confirmation.clear();
+                        if ok{Pin}else{self.message=Message::PasswordsDiffer;Confirmation}
                     }
-                }
-            }
-            Status::Enrolled(_) => {
-                self.message = Message::Verifying;
-                self.draw(english, pointer, true);
-                let Status::Enrolled(account) = &self.status else {
-                    return false;
+                    Pin if self.pin.len==0=>Avatar,
+                    Pin if !desktop_auth::valid_pin(self.pin.slice())=>{self.message=Message::Error(Error::InvalidPin);Pin}
+                    Pin=>ConfirmPin,
+                    ConfirmPin=>{
+                        let ok=self.pin.slice()==self.confirmation.slice();
+                        self.confirmation.clear();
+                        if ok{Avatar}else{self.message=Message::PinsDiffer;ConfirmPin}
+                    }
+                    Avatar=>Finish,
+                    Finish=>{
+                        self.message=Message::Preparing;
+                        self.draw(english,pointer,true);
+                        let outcome=desktop_auth::enroll(&self.username,self.password.slice(),self.pin.slice(),self.profile,self.view.progress());
+                        self.password.clear(); self.pin.clear();
+                        match outcome{
+                            Ok(_)=>return true,
+                            Err(error)=>{self.message=Message::Error(error);Password}
+                        }
+                    }
                 };
-                let verified = account.verify(self.password.slice());
-                self.password.clear();
-                if verified {
-                    return true;
-                }
-                self.message = Message::WrongPassword;
             }
-            _ => {}
+            Status::Enrolled(account)=>{
+                if account.mode()==desktop_auth::Mode::Upgrade && self.field==Password{
+                    self.field=Pin;
+                    return false
+                }
+                self.message=Message::Verifying;
+                self.draw(english,pointer,true);
+                let Status::Enrolled(account)=&mut self.status else{return false};
+                let result=account.authenticate(self.password.slice(),self.pin.slice(),self.view.progress());
+                self.password.clear();self.pin.clear();
+                if result==Ok(true){return true}
+                if !matches!(account.mode(),desktop_auth::Mode::Choice(_)){self.field=Password}
+                if let Err(e)=result{self.message=Message::Error(e);return false}
+                crate::uart::text("DESKTOP_LOGIN_FAILED\n");
+                self.message=Message::WrongPassword;
+            }
+            _=>{}
         }
         false
     }
@@ -220,6 +274,7 @@ impl Clip {
 }
 
 enum Item {
+    Sona,
     Scope(Scope),
     Installed(String),
     Lock,
@@ -252,19 +307,24 @@ impl Navigation {
 }
 
 pub struct Session {
-    windows:Windows,
+    windows:Box<Windows>,
     docks:desktop_view::windows::DockVisibility,
     navigation:[Navigation;desktop_view::windows::COUNT],
     gate: Option<Box<Gate>>,
     applications: crate::desktop_tools::Applications,
-    terminal: crate::desktop_tools::Terminal,
+    terminal: Box<crate::desktop_tools::Terminal>,
+    terminal_caret: usize, // UTF-8 byte boundary in terminal.input
     task_metric: Option<usize>,
     tasks: Vec<crate::desktop_tools::Process>,
     settings: desktop_view::settings_hub::Settings,
+    feed: desktop_view::home::Feed,
     home_overlay: desktop_view::home::Overlay,
     system_drop: desktop_view::system_drop::Motion,
     page: Page,
     entered: bool,
+    pair_terminal: bool,
+    undo_key: Option<Vec<u8>>,
+    preview_position: (usize, usize),
     preview_parent: Page,
     menu: Option<ContextMenu>,
     rename_target: Option<files::FileClip>,
@@ -277,6 +337,8 @@ pub struct Session {
     scope: Scope,
     index: files::Index,
     rows: Vec<Row>,
+    media: Option<desktop_view::media::Preview>,
+    web_job: Option<crate::desktop_command::Job>,
     preview: Vec<String>,
     preview_name: String,
     selected: usize,
@@ -303,8 +365,8 @@ fn app_name(page: Page, en: bool) -> &'static str {
     match page {
         Page::Terminal => "Terminal",
         Page::Tasks => label(en, "Gestionnaire des tâches", "Task manager"),
-        Page::Files => label(en, "Classeur", "Classeur"),
-        Page::Bin => label(en, "Bac", "Bac"),
+        Page::Files => "Navi",
+        Page::Bin => "Reprise",
         Page::Settings => label(en, "Réglages", "Settings"),
         _ => "",
     }
@@ -312,20 +374,27 @@ fn app_name(page: Page, en: bool) -> &'static str {
 
 impl Session {
     pub fn new() -> Self {
+        crate::virtio_sound::stop();
+        desktop_view::display::enter(false);
         Self {
-            windows:Windows::new(),
+            windows:Box::new(Windows::new()),
             docks:desktop_view::windows::DockVisibility::SHOWN,
             navigation:[Navigation::EMPTY;desktop_view::windows::COUNT],
             gate: Some(Box::new(Gate::new())),
             applications: crate::desktop_tools::Applications::default(),
-            terminal: crate::desktop_tools::Terminal::new(),
+            terminal: Box::new(crate::desktop_tools::Terminal::new()),
+            terminal_caret: 0,
             task_metric: None,
             tasks: Vec::new(),
             settings: desktop_view::settings_hub::Settings::new(),
+            feed: desktop_view::home::Feed::new(),
             home_overlay: desktop_view::home::Overlay::None,
             system_drop: desktop_view::system_drop::Motion::new(),
             page: Page::Desktop,
             entered: false,
+            pair_terminal: false,
+            undo_key: None,
+            preview_position: (0,0),
             preview_parent: Page::Files,
             menu: None,
             rename_target: None,
@@ -338,6 +407,8 @@ impl Session {
             scope: Scope::All,
             index: files::Index::new(),
             rows: Vec::new(),
+            media: None,
+            web_job: None,
             preview: Vec::new(),
             preview_name: String::new(),
             selected: 0,
@@ -359,6 +430,26 @@ impl Session {
         text: &str,
         pointer: (i32, i32),
     ) {
+        let id=match self.page {
+            Page::Settings=>self.settings.panel_id(),
+            Page::Files=>self.directory.iter().fold(1usize,|hash,&ch|hash.wrapping_mul(31).wrapping_add(ch as usize)),
+            Page::Preview=>self.preview_position.0,
+            _=>0,
+        };
+        view.before_scene(&self.windows,self.page,id,self.entered && self.gate.is_none());
+        // The compositor caches background surfaces. Reflow Navi before
+        // handing focus to Terminal, within the same presentation.
+        if core::mem::take(&mut self.pair_terminal) && self.page == Page::Files {
+            self.paint(view,english,layout,text,pointer);
+            self.open(Page::Terminal);
+            crate::virtio_gpu::begin_frame();
+            self.windows.paired();
+        }
+        self.paint(view,english,layout,text,pointer);
+        view.after_scene();
+    }
+
+    fn paint(&mut self, view: &mut View, english: bool, layout: &str, text: &str, pointer: (i32,i32)) {
         self.pointer = pointer;
         if let Some(gate) = self.gate.as_mut() {
             gate.draw(english, pointer, false);
@@ -379,9 +470,10 @@ impl Session {
         self.system_drop.sample(pointer.0,pointer.1,self.docks.system && self.menu.is_none() && self.home_overlay==desktop_view::home::Overlay::None);
         view.prepare_drop(self.system_drop.phase);
         view.sample_dock(pointer,self.docks.apps && self.menu.is_none());
+        view.prepare_space(self.windows.space);
         view.prepare_docks(self.docks);
         view.prepare_minimized(&self.windows);
-        view.prepare_home(self.home_overlay,layout);
+        view.prepare_home(self.home_overlay,layout,&self.feed);
 
         let visible = self.visible_rows();
         let mut lines = [""; desktop_view::fullscreen::ROWS];
@@ -390,8 +482,13 @@ impl Session {
             for (line,item) in lines.iter_mut().zip(task_rows) { *line=&item.label; }
             task_rows.len().min(visible)
         } else if self.page == Page::Terminal {
-            let output=&self.terminal.output;
-            let slice=&output[output.len().saturating_sub(visible)..];
+            let output=self.terminal.top.as_ref().unwrap_or(&self.terminal.output);
+            // Terminal scrollback is measured from its live tail.
+            let end = output.len() - self.offset.min(output.len().saturating_sub(visible));
+            let slice=if self.terminal.top.is_some(){
+                let i=self.offset.min(output.len().saturating_sub(visible));
+                &output[i..(i+visible).min(output.len())]
+            }else{&output[end.saturating_sub(visible)..end]};
             for (line,item) in lines.iter_mut().zip(slice) { *line=item; }
             slice.len()
         } else if self.page == Page::Preview {
@@ -408,7 +505,12 @@ impl Session {
             slice.len().min(visible)
         };
         let directory = core::str::from_utf8(&self.directory).unwrap_or("");
+        let terminal_title;
         let mut title = match self.page {
+            Page::Terminal => {
+                terminal_title=if self.terminal.top.is_some() || self.terminal.running(){String::new()}else{self.terminal.prompt()};
+                &terminal_title
+            }
             Page::Settings => layout,
             Page::Search => self.scope.name(english),
             Page::Preview => &self.preview_name,
@@ -426,6 +528,10 @@ impl Session {
             Page::Rename => &self.rename_text,
             Page::Search => &self.query,
             Page::Files => directory,
+            Page::Bin => self.rows.get(self.selected).and_then(|row|match &row.item {
+                Item::Node(node) => node.original_path.as_deref().and_then(|p|core::str::from_utf8(p).ok()),
+                _=>None,
+            }).unwrap_or(""),
             _ => "",
         };
         if self.pending_purge {
@@ -438,8 +544,12 @@ impl Session {
         }
         if self.windows.focused().is_some() {
             if self.page == Page::Files { self.file_tabs.save(&self.directory, self.selected, self.offset); }
-            view.workspace(&self.windows,&self.settings,&self.file_tabs,&task_rows[..task_rows.len().min(visible)],self.tasks.len(),self.page,english,title,&lines[..count],
-                self.selected.saturating_sub(self.offset),field,self.text_selected,layout,self.full_bin,self.menu,pointer);
+            // The terminal has a text position instead of a selected row.
+            // Include it in the surface cache so cursor motion repaints.
+            let selection = if self.page == Page::Terminal { self.terminal_caret }
+                else { self.selected.checked_sub(self.offset).unwrap_or(usize::MAX) };
+            view.workspace(self.media.as_mut(),&self.windows,&self.settings,&self.file_tabs,&task_rows[..task_rows.len().min(visible)],self.tasks.len(),self.page,english,title,&lines[..count],
+                selection,field,self.text_selected,layout,self.full_bin,self.menu,pointer);
             return;
         }
         view.shell(
@@ -447,7 +557,7 @@ impl Session {
             english,
             title,
             &lines[..count],
-            self.selected.saturating_sub(self.offset),
+            self.selected.checked_sub(self.offset).unwrap_or(usize::MAX),
             field,
             self.full_bin,
             self.menu,
@@ -455,9 +565,15 @@ impl Session {
         );
     }
 
+    pub(crate) fn greeting_delay(&self)->Option<u64>{ self.gate.as_ref()?.view.greeting_delay() }
+    pub(crate) fn profile(&self)->Option<(bool,desktop_auth::Profile)>{
+        let gate=self.gate.as_ref()?;
+        match gate.status {Status::Absent=>Some((true,gate.profile)),Status::Enrolled(_)=>Some((false,gate.profile)),_=>None}
+    }
     pub(crate) fn unlocked(&self) -> bool { self.gate.is_none() }
 
     pub(crate) fn capture_result(&mut self, result: Result<(), u64>) {
+        self.feed.push(Page::Files, if result.is_ok() { ("Capture enregistrée","Screenshot saved") } else { ("Échec de la capture","Screenshot failed") });
         if result.is_err() {
             self.open(Page::Files);
             self.notice=Some(("Capture impossible : mémoire ou disque insuffisant", "Capture failed: check memory and storage"));
@@ -465,7 +581,19 @@ impl Session {
     }
 
     fn after_login(&mut self) {
+        if let Some((true,profile))=self.profile(){
+            let lang=if profile.english{crate::locale::Language::English}else{crate::locale::Language::French};
+            if crate::locale::system()!=lang { let _=crate::vfs::set_desktop_language(lang,&mut ||{}); }
+        }
+        desktop_view::display::enter(true);
+        if let Some(gate)=&self.gate {
+            self.terminal.user=match &gate.status {
+                Status::Enrolled(account)=>account.username(),
+                _=>&gate.username,
+            }.into();
+        }
         self.gate = None;
+        self.feed.push(Page::Settings, ("Session ouverte","Signed in"));
         self.page = Page::Desktop;
         if files::home().is_err() {
             self.notice = Some(("Dossier personnel indisponible", "Home folder unavailable"));
@@ -500,9 +628,9 @@ impl Session {
                     let matches = |text: &str| files::folded(text).contains(&filter);
                     if matches!(self.scope, Scope::All | Scope::Apps) {
                         for (page, aliases) in [
-                            (Page::Files, "classeur files dossiers fichiers"),
+                            (Page::Files, "navi classeur files dossiers fichiers"),
                             (Page::Settings, "réglages settings paramètres clavier langue"),
-                            (Page::Bin, "bac corbeille trash bin"),
+                            (Page::Bin, "reprise bac corbeille trash bin"),
                             (Page::Terminal, "terminal console shell"),
                             (Page::Tasks, "gestionnaire des tâches processus task manager"),
                         ] {
@@ -512,6 +640,9 @@ impl Session {
                         }
                     }
                     if matches!(self.scope, Scope::All | Scope::Apps) {
+                        if matches("sona musique music audio") {
+                            self.rows.push(Row {label:"Sona".into(),item:Item::Sona});
+                        }
                         for selector in self.applications.entries().iter().filter(|s| matches(s)) {
                             let (name, version) = selector.split_once('@').unwrap_or((selector, ""));
                             self.rows.push(Row { label: alloc::format!("{name}  ·  {version}"), item: Item::Installed(selector.clone()) });
@@ -557,7 +688,34 @@ impl Session {
             Err(_) => self.notice = Some(("Lecture impossible", "Unable to read folder")),
         }
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
-        self.offset = self.offset.min(self.selected);
+        // Scrolling is independent of the selection, including across tabs.
+        self.offset = self.offset.min(self.rows.len().saturating_sub(1));
+    }
+
+    pub(crate) fn switch_space(&mut self,right:bool){
+        let next=if right{self.windows.space+1}else{self.windows.space.saturating_sub(1)};
+        self.go_space(next);
+    }
+
+    fn go_space(&mut self,next:u8){
+        if self.gate.is_some() || next>2 || next==self.windows.space{return}
+        self.remember();
+        self.windows.switch_space(next);
+        self.menu=None;
+        self.home_overlay=desktop_view::home::Overlay::None;
+        self.last_click=None;
+        self.text_selected=false;
+        self.docks=desktop_view::windows::DockVisibility::SHOWN;
+        if let Some(app)=self.windows.focused(){
+            self.resume(app);
+        }else{
+            self.page=Page::Desktop;
+            self.notice=None;
+            self.pending_purge=false;
+            self.rows.clear();
+            self.announce();
+        }
+        crate::uart::text(["IVOS_SPACE_1\n","IVOS_SPACE_2\n","IVOS_SPACE_3\n"][next as usize]);
     }
 
     fn remember(&mut self) {
@@ -594,7 +752,9 @@ impl Session {
         self.remember();
         if let Some(app)=self.windows.focused() && close{
             self.navigation[app as usize]=Navigation::EMPTY;
+            if app==App::Preview{self.web_job=None;crate::virtio_sound::stop();self.media=None;self.preview.clear();self.preview_name.clear();}
             if app==App::Search{self.query.clear();}
+            if app==App::Terminal { self.terminal.top=None; }
             if app==App::Files{self.directory.clear();self.file_tabs=FileTabs::new();self.rename_target=None;}
         }
         self.windows.hide(close);
@@ -605,6 +765,8 @@ impl Session {
     }
 
     fn open(&mut self, page: Page) {
+
+        if page == Page::Preview { self.preview_position = (self.selected, self.offset); }
         self.file_tabs.dismiss();
         self.text_selected = false;
         if page==Page::Desktop {self.dismiss(true);return}
@@ -618,7 +780,7 @@ impl Session {
         }
         self.home_overlay=desktop_view::home::Overlay::None;
         self.raise(app);
-        if reopened && self.page==page{return}
+        if reopened && self.page==page {if page==Page::Preview{self.offset=0} return}
         self.menu = None;
         self.page = page;
         self.last_click = None;
@@ -653,7 +815,12 @@ impl Session {
         }
         match self.page {
             Page::Clipboard | Page::Rename => self.open(Page::Files),
-            Page::Preview => self.open(self.preview_parent),
+            Page::Preview => {
+                self.dismiss(true);
+                if self.preview_parent==Page::Terminal {self.open(Page::Terminal)}
+                else if self.preview_parent==Page::Search {self.open(Page::Search)}
+                else if self.windows.is_open(App::Files){self.raise(App::Files)}
+            }
             Page::Files if !self.directory.is_empty() => {
                 self.directory
                     .truncate(self.directory.iter().rposition(|&c| c == b'/').unwrap_or(0));
@@ -662,6 +829,37 @@ impl Session {
             Page::Search => self.dismiss(true),
             _ => self.open(Page::Desktop),
         }
+    }
+
+    fn quick_look(&mut self) {
+        if let Some(Row { item: Item::Node(node), .. }) = self.rows.get(self.selected) {
+            if node.kind == Kind::Dir || node.name.last_chunk::<4>().is_some_and(|ext| ext.eq_ignore_ascii_case(b".ivo")) {
+                self.info();
+            } else { self.activate(); }
+        }
+    }
+
+    fn sona(&mut self) {
+        self.home_overlay=desktop_view::home::Overlay::None;
+        if self.media.as_ref().is_some_and(|m|m.audio()) {
+            self.open(Page::Preview);
+            return
+        }
+        self.directory.clear();
+        self.open(Page::Files);
+        self.refresh();
+        if let Some(index)=self.rows.iter().position(|r| matches!(&r.item,Item::Node(n) if n.kind!=Kind::Dir &&
+            n.name.rsplit(|&b|b==b'.').next().is_some_and(|ext| ext.eq_ignore_ascii_case(b"wav") || ext.eq_ignore_ascii_case(b"wave")))){
+            self.selected=index;
+            self.activate();
+        } else {
+            self.media=Some(desktop_view::media::Preview::empty_audio());
+            self.preview.clear();
+            self.preview_name="Sona".into();
+            self.preview_parent=Page::Files;
+            self.open(Page::Preview);
+        }
+        crate::uart::text("IVOS_SONA_NATIVE\n");
     }
 
     fn activate(&mut self) {
@@ -684,6 +882,7 @@ impl Session {
                     self.open(Page::Files);
                 }
             }
+            Item::Sona => self.sona(),
             Item::Installed(selector) => {
                 let launched = launch(Application::Installed(selector)).is_ok();
                 self.application_notice(launched);
@@ -702,11 +901,28 @@ impl Session {
                 self.application_notice(launched);
             }
             Item::Node(node) => {
+                self.web_job=None;
+                let sounding=crate::virtio_sound::play(&node.path);
+                self.media=files::media_cache(&node.path).and_then(desktop_view::media::Preview::parse);
+                if sounding && self.media.is_none() {self.media=Some(desktop_view::media::Preview::wav());}
+                if self.media.is_some() || sounding{
+                    self.preview.clear();
+                    if self.media.is_none(){self.preview.push("WAVE · PCM".into());}
+                    self.preview_name=String::from_utf8_lossy(&node.name).into_owned();
+                    self.preview_parent=self.page;
+                    self.open(Page::Preview);
+                    crate::uart::text("DESKTOP_MEDIA_PREVIEW\n");
+                    return;
+                }
                 let data = files::preview(&node.path);
                 let name = String::from_utf8_lossy(&node.name).into_owned();
                 self.preview.clear();
                 if let Ok(data) = data {
                     match core::str::from_utf8(&data) {
+                        Ok(s) if desktop_view::html::accepts(&name,s) => {
+                            self.web_job=crate::desktop_command::render_html(s.as_bytes()).ok();
+                            self.preview.push(if self.web_job.is_some() {"…"} else {label(self.english,"Aperçu indisponible","Preview unavailable")}.into());
+                        }
                         Ok(s) if !s.contains('\0') => {
                             for line in s.lines() {
                                 let mut piece = String::new();
@@ -775,6 +991,10 @@ impl Session {
     fn edited(&mut self) {
         self.text_selected = false;
         self.notice = None;
+        if self.page == Page::Terminal {
+            self.offset = 0;
+            self.terminal_caret = self.terminal_caret.min(self.terminal.input.len());
+        }
         if self.page == Page::Search {
             self.selected = 0;
             self.offset = 0;
@@ -785,6 +1005,8 @@ impl Session {
     fn insert_text(&mut self, text: &str) {
         let limit = if self.page == Page::Terminal { 192 } else { 128 };
         let replace = self.text_selected;
+        let terminal = self.page == Page::Terminal;
+        let at = if replace { 0 } else { self.terminal_caret };
         let field = self.edit_field();
         let length = if replace { 0 } else { field.len() };
         if length + text.len() > limit {
@@ -792,7 +1014,12 @@ impl Session {
             return;
         }
         if replace { field.clear(); }
-        field.push_str(text);
+        if terminal {
+            field.insert_str(at, text);
+            self.terminal_caret = at + text.len();
+        } else {
+            field.push_str(text);
+        }
         self.edited();
     }
 
@@ -898,6 +1125,7 @@ impl Session {
             Err(crate::sysabi::ENOSPC) => ("Espace insuffisant", "Not enough space"),
             Err(_) => ("Transfert impossible", "Transfer failed"),
         });
+        if let Some(message) = self.notice { self.feed.push(Page::Files, message); }
     }
 
     fn file_action(&mut self, action: Action) {
@@ -913,12 +1141,18 @@ impl Session {
             return;
         }
         let result = match (self.page, action) {
-            (Page::Files, Action::Trash) => files::trash(&entry.path),
+            (Page::Files, Action::Trash) => files::trash(&entry.path).map(|key| self.undo_key = Some(key)),
             (Page::Bin, Action::Restore) => files::restore(&entry.path),
             (Page::Bin, Action::Purge) => files::purge(&entry.path),
             _ => return,
         };
         self.pending_purge = false;
+        self.feed.push(Page::Bin, match (result.is_ok(),action) {
+            (false,_) => ("Opération impossible","Operation failed"),
+            (_,Action::Trash) => ("Élément déplacé dans Reprise","Moved to Reprise"),
+            (_,Action::Restore) => ("Élément restauré","Item restored"),
+            _ => ("Élément supprimé","Item deleted"),
+        });
         self.notice = match result {
             Ok(()) => {
                 crate::uart::text(match action {
@@ -927,7 +1161,12 @@ impl Session {
                     Action::Purge => "DESKTOP_PURGED\n",
                     _ => "",
                 });
-                None
+                if action == Action::Trash {
+                    Some(("Annuler · Ctrl+Z", "Undo · Ctrl+Z"))
+                } else {
+                    if self.undo_key.as_ref() == Some(&entry.path) { self.undo_key = None; }
+                    None
+                }
             }
             Err(crate::sysabi::EEXIST) => Some(("Ce nom existe déjà", "This name already exists")),
             Err(_) => Some(("Opération impossible", "Operation failed")),
@@ -946,15 +1185,56 @@ impl Session {
     }
 
     fn visible_rows(&self) -> usize {
-        if self.page == Page::Files { return desktop_view::file_browser::capacity(self.windows.file_area()); }
-        if self.page == Page::Tasks && self.windows.task_area().is_some() {return desktop_view::fullscreen::PROCESS_ROWS;}
+        if self.page == Page::Files { return self.windows.file_capacity(); }
+        if self.page == Page::Tasks && self.windows.task_area().is_some() {return ((desktop_view::ui_height()-134)/27);}
+        if self.page == Page::Terminal && !self.windows.immersive() {
+            return self.windows.terminal_rows();
+        }
         if !self.windows.immersive() { return VISIBLE; }
         match self.page {
             Page::Files => desktop_view::fullscreen::FILE_ROWS,
-            Page::Terminal => desktop_view::fullscreen::TERMINAL_ROWS,
-            Page::Tasks => desktop_view::fullscreen::PROCESS_ROWS,
+            Page::Terminal => (desktop_view::ui_height()-51)/28,
+            Page::Tasks => ((desktop_view::ui_height()-134)/27),
             _ => VISIBLE,
         }
+    }
+
+    /// Scroll just the active content under the pointer. Wheel events must
+    /// never raise a window, select a file or recall a terminal command.
+    pub(crate) fn scroll(&mut self, x: i32, y: i32, down: bool) -> bool {
+        if self.home_overlay == desktop_view::home::Overlay::Quick {
+            return self.feed.scroll(x,y,down);
+        }
+        let Some(app) = self.windows.focused() else { return false };
+        if self.gate.is_some() || self.menu.is_some() || self.pending_purge
+            || self.windows.arrange || !self.file_tabs.destinations.is_empty()
+            || self.home_overlay != desktop_view::home::Overlay::None
+            || self.windows.hit(x, y) != Some(app) || self.windows.rail_hit(app, x, y)
+            || self.windows.title_hit(app, x, y)
+            || (self.docks.apps || self.docks.system) && y >= desktop_view::ui_height() as i32 - 60
+        {
+            return false;
+        }
+        let (len, stride) = match self.page {
+            Page::Files => (self.rows.len(), self.windows.file_columns()),
+            Page::Bin | Page::Search | Page::Clipboard => (self.rows.len(), 1),
+            Page::Tasks if self.task_metric.is_none() => (self.tasks.len(), 1),
+            Page::Preview if self.media.is_none() => (self.preview.len(), 1),
+            Page::Terminal => (self.terminal.top.as_ref().unwrap_or(&self.terminal.output).len(), 1),
+            _ => return false,
+        };
+        // Keep a partial final grid row aligned with the others.
+        let limit = len.saturating_sub(self.visible_rows()).div_ceil(stride) * stride;
+        let forward = down != (self.page == Page::Terminal && self.terminal.top.is_none());
+        let next = if forward {
+            (self.offset / stride + 1) * stride
+        } else {
+            self.offset.saturating_sub(1) / stride * stride
+        }.min(limit);
+        if next == self.offset { return false; }
+        self.last_click = None;
+        self.offset = next;
+        true
     }
 
     fn move_selection(&mut self, down: bool) {
@@ -981,25 +1261,66 @@ impl Session {
 
     pub fn pointer_motion(&mut self,x:i32,y:i32){
         self.windows.motion(x,y);
-        self.windows.sample_top(y, !self.file_tabs.destinations.is_empty());
+        let top=if self.windows.immersive(){38}else{0};
+        if self.menu.is_some_and(|m|m.is_global()) && (top..top+32).contains(&y)
+            && let Some(menu)=ContextMenu::bar(self.page,self.english,x,top as usize,self.selected<self.rows.len(),matches!(self.clipboard.first(),Some(Clip::File(_)))) {
+            self.menu=Some(menu);
+        }
+        self.windows.sample_top(y, self.menu.is_some() || !self.file_tabs.destinations.is_empty());
         if self.gate.is_none(){self.docks.sample(x,y,&self.windows,self.home_overlay);}
     }
     pub fn pointer_release(&mut self){self.windows.release();}
 
+    pub(crate) fn media_delay(&self)->Option<u64>{
+        if self.shows_windows() && self.page==Page::Preview { self.media.as_ref()?.delay() }else{None}
+    }
     pub(crate) fn drop_animating(&self) -> bool {self.gate.is_none() && self.system_drop.running()}
 
     pub(crate) fn shows_windows(&self) -> bool { self.gate.is_none() && self.windows.focused().is_some() }
 
-    pub fn command_running(&self) -> bool { self.terminal.running() }
+    pub fn command_running(&self) -> bool { self.web_job.is_some() || self.terminal.running() }
 
     pub fn poll_command(&mut self) -> bool {
-        self.terminal.poll(self.english) && self.page == Page::Terminal
+        let changed=self.terminal.poll(self.english) && self.page==Page::Terminal;
+        if let Some((name,html))=self.terminal.document.take() {
+            if self.page==Page::Terminal {
+                crate::virtio_sound::stop();
+                self.media=None;
+                self.web_job=crate::desktop_command::render_html(html.strip_suffix('\n').unwrap_or(&html).as_bytes()).ok();
+                self.preview.clear();
+                self.preview.push(if self.web_job.is_some(){"…"}else{label(self.english,"Aperçu indisponible","Preview unavailable")}.into());
+                self.preview_name=name;
+                self.preview_parent=Page::Terminal;
+                self.open(Page::Preview);
+                return true;
+            }
+        }
+        if let Some(reply)=self.web_job.as_mut().and_then(|j|j.poll_html()) {
+            self.web_job=None;
+            self.preview=match reply {
+                Some(rows)=>{crate::uart::text("DESKTOP_HTML_READY\n");rows}
+                None=>alloc::vec![label(self.english,"Aperçu indisponible","Preview unavailable").into()]
+            };
+            return self.page==Page::Preview || changed;
+        }
+        changed
     }
 
     pub fn context_click(&mut self, x: i32, y: i32) {
         self.file_tabs.dismiss();
         if self.gate.is_some() {
             return;
+        }
+        if self.docks.apps && self.home_overlay==desktop_view::home::Overlay::None {
+            let app=match desktop_view::dock_click(x,y){
+                Action::Files=>Some(App::Files),Action::Terminal=>Some(App::Terminal),
+                Action::Search=>Some(App::Search),Action::Settings=>Some(App::Settings),Action::Bin=>Some(App::Bin),_=>None
+            };
+            if let Some(app)=app {
+                self.menu=ContextMenu::dock(app.page(),self.windows.is_open(app),x);
+                self.last_click=None;
+                return
+            }
         }
         if self.home_overlay != desktop_view::home::Overlay::None
             || self.home_overlay.dock_target(x, y, self.docks.apps, self.docks.system)
@@ -1070,6 +1391,8 @@ impl Session {
         };
         match files::stat(&entry.path) {
             Ok(stat) => {
+                crate::virtio_sound::stop();
+                self.media=None;
                 self.preview_name = label(self.english, "Informations", "Get info").into();
                 let path = String::from_utf8_lossy(&entry.path);
                 let unit = match stat.kind {
@@ -1123,14 +1446,25 @@ impl Session {
         self.text_selected = false;
         self.english = en;
         if let Some(gate) = self.gate.as_mut() {
-            match auth::click(gate.screen(), x, y) {
-                Some(auth::Action::Focus(field)) => gate.field = field,
+            if gate.view.skip_greeting(){return Action::None}
+            match auth::click(gate.screen(),gate.field,gate.mode(), x, y) {
+                Some(auth::Action::Switch)=>gate.cycle(false),
+                Some(auth::Action::Choice(i))=>gate.choose(i),
+                Some(auth::Action::Back)=>gate.back(),
                 Some(auth::Action::Submit) if gate.submit(en, (x, y)) => self.after_login(),
                 _ => {}
             }
             return Action::None;
         }
-        if self.page == Page::Search {
+        let top=if self.windows.immersive(){38}else{0};
+        if (!self.windows.immersive() || self.windows.top_revealed) && (top..top+32).contains(&y) {
+            let menu=ContextMenu::bar(self.page,en,x,top as usize,self.selected<self.rows.len(),matches!(self.clipboard.first(), Some(Clip::File(_))));
+            self.menu=if menu==self.menu {None}else{menu};
+            self.home_overlay=desktop_view::home::Overlay::None;
+            self.windows.arrange=false;
+            return Action::None;
+        }
+        if self.page == Page::Search && self.menu.is_none() {
             let (sx, sy) = self.windows.native(App::Search,x,y);
             if !desktop_view::search_hit(sx,sy,self.rows.len().saturating_sub(self.offset)) {self.dismiss(true);}
         }
@@ -1142,14 +1476,18 @@ impl Session {
             else {self.windows.toggle_arrange();}
             return Action::None;
         }else if self.docks.system && self.home_overlay==desktop_view::home::Overlay::None && self.system_drop.hit(x,y) {Action::Tasks
+        }else if self.docks.apps && self.home_overlay==desktop_view::home::Overlay::None
+            && let Some(space)=desktop_view::home::space_hit(x,y){
+            self.go_space(space);
+            return Action::None
         }else if self.home_overlay.dock_target(x,y,self.docks.apps,self.docks.system){
-            self.home_overlay.click(x,y)
+            self.home_overlay.click(x,y,&mut self.feed)
         }else if self.home_overlay!=desktop_view::home::Overlay::None {
             self.home_overlay=desktop_view::home::Overlay::None;
             return Action::None
         }else if self.docks.apps && let Some(app)=self.windows.restore_target(x,y){
             self.raise(app);return Action::None
-        }else if self.docks.apps && let action @ (Action::Files|Action::Bin|Action::Settings|Action::Search|Action::Terminal|Action::Tasks)
+        }else if self.docks.apps && let action @ (Action::Files|Action::Bin|Action::Settings|Action::Search|Action::Terminal|Action::Tasks|Action::Clipboard)
             =desktop_view::dock_click(x,y) {action}
         else if let Some(app)=self.windows.hit(x,y) {
             self.raise(app);
@@ -1200,8 +1538,35 @@ impl Session {
             Action::None
         };
         match action {
+            Action::Arrange=>self.windows.toggle_arrange(),
+            Action::Zoom=>self.place_window(WindowLayout::Max),
+            Action::Help=>{
+                if self.page!=Page::Terminal {self.open(Page::Terminal);}
+                self.terminal.help(en);
+                self.edited();
+            }
+            Action::Complete=>{self.special(0x2b,0,en);}
+            Action::Recall=>{self.special(0x15,8,en);}
+            Action::ClearTerminal=>{self.terminal.output.clear(); self.edited();}
+            Action::DockHide(page)|Action::DockClose(page)=>{
+                if let Some(app)=App::from_page(page) && self.windows.is_open(app) {
+                    self.raise(app);
+                    self.dismiss(matches!(action,Action::DockClose(_)));
+                }
+            }
+            Action::DockPair=>{ self.open(Page::Files); self.windows.paired(); self.pair_terminal=true; }
+            Action::Sona => self.sona(),
             Action::Lock => *self=Self::new(),
             Action::Desktop => self.open(Page::Desktop),
+            Action::FileList(list)=>{
+                self.windows.list=list;
+                self.file_tabs.revision=self.file_tabs.revision.wrapping_add(1);
+                let cols=self.windows.file_columns();
+                self.offset=self.selected/self.visible_rows()*self.visible_rows()/cols*cols;
+                self.last_click=None;
+                crate::uart::text(if list{"NAVI_LIST\n"}else{"NAVI_GRID\n"});
+            }
+            Action::ParentFolder if !self.directory.is_empty() => self.back(),
             Action::FilePlace(index) => {
                 if let Some(path) = desktop_view::file_browser::PATHS.get(index) {
                     if files::list(path.as_bytes()).is_ok() {
@@ -1268,8 +1633,21 @@ impl Session {
                 }
                 Field::Password => gate.password.push(ch),
                 Field::Confirmation => gate.confirmation.push(ch),
+                Field::Pin if ch.is_ascii_digit() && gate.pin.len<12=>gate.pin.push(ch),
+                Field::ConfirmPin if ch.is_ascii_digit() && gate.confirmation.len<12=>gate.confirmation.push(ch),
                 _ => {}
             }
+            return true;
+        }
+        // Typing in the launcher always starts a fresh query, even over a terminal.
+        if self.home_overlay == desktop_view::home::Overlay::Apps && !ch.is_control() {
+            self.open(Page::Search);
+            self.scope = Scope::All;
+            self.query.clear();
+            self.text_selected = false;
+        }
+        if self.page==Page::Terminal && self.terminal.top.is_some() {
+            if matches!(ch,'q'|'Q') { self.terminal.top=None; self.edited(); crate::uart::text("DESKTOP_SHELL_OK\n"); }
             return true;
         }
         if matches!(self.page, Page::Terminal | Page::Search) {
@@ -1297,12 +1675,19 @@ impl Session {
                     gate.username.pop();
                 }
                 Field::Password => gate.password.pop(),
-                Field::Confirmation => gate.confirmation.pop(),
+                Field::Confirmation|Field::ConfirmPin => gate.confirmation.pop(),
+                Field::Pin=>gate.pin.pop(),
+                _=>{}
             }
             return true;
         }
-        if matches!(self.page, Page::Terminal | Page::Search) {
-            if self.text_selected { self.edit_field().clear(); } else { self.edit_field().pop(); }
+        if self.page == Page::Terminal {
+            edit_terminal(&mut self.terminal.input, &mut self.terminal_caret, self.text_selected, 0x2a, 0);
+            self.edited();
+            return true;
+        }
+        if self.page == Page::Search {
+            if self.text_selected { self.query.clear(); } else { self.query.pop(); }
             self.edited();
             return true;
         }
@@ -1317,15 +1702,14 @@ impl Session {
 
     pub fn enter(&mut self, en: bool) -> bool {
         if let Some(gate) = self.gate.as_mut() {
-            if matches!(gate.status, Status::Absent) && !matches!(gate.field, Field::Confirmation) {
-                gate.cycle(false);
-            } else if gate.submit(en, self.pointer) {
+            gate.view.skip_greeting();
+            if gate.submit(en, self.pointer) {
                 self.after_login();
             }
             return true;
         }
         self.text_selected = false;
-        if self.page == Page::Terminal { self.terminal.submit(en); return true; }
+        if self.page == Page::Terminal { self.offset = 0; self.terminal.submit(en); self.terminal_caret = self.terminal.input.len(); return true; }
         if self.page == Page::Settings {self.settings.enter(en);return true;}
         if self.page == Page::Rename {
             self.rename();
@@ -1338,7 +1722,7 @@ impl Session {
     }
 
     pub(crate) fn monitor_is_open(&self) -> bool {
-        self.gate.is_none() && self.windows.is_open(App::Tasks)
+        self.gate.is_none() && (self.windows.is_open(App::Tasks) || (self.page==Page::Terminal && self.terminal.top.is_some()))
     }
 
     /// A minimized or fully covered window still takes a sample, without painting.
@@ -1346,7 +1730,14 @@ impl Session {
         let network_changed=self.page==Page::Settings && self.settings.refresh_network();
         if !self.monitor_is_open() { return network_changed; }
         let sampled = view.performance.update(self.task_metric);
-        if !self.windows.exposed(App::Tasks) { return network_changed; }
+        let mut top_changed=false;
+        if self.page==Page::Terminal && let Some(lines)=&mut self.terminal.top && (sampled || lines.is_empty()) {
+            lines.clear();
+            lines.push(view.performance.summary(english));
+            lines.extend(crate::desktop_tools::processes(english).into_iter().map(|p|p.label));
+            top_changed=true;
+        }
+        if !self.windows.exposed(App::Tasks) { return network_changed || top_changed; }
         let mut changed = sampled && self.task_metric.is_some();
         if self.task_metric.is_none() && (sampled || self.tasks.is_empty() || self.english != english) {
             let processes = crate::desktop_tools::processes(english);
@@ -1356,20 +1747,20 @@ impl Session {
                 self.offset = self.offset.min(self.tasks.len().saturating_sub(self.visible_rows()));
             } else {
                 let nav = &mut self.navigation[App::Tasks as usize];
-                let visible=if self.windows.task_area().is_some(){desktop_view::fullscreen::PROCESS_ROWS}else{VISIBLE};
+                let visible=if self.windows.task_area().is_some(){((desktop_view::ui_height()-134)/27)}else{VISIBLE};
                 nav.offset = nav.offset.min(self.tasks.len().saturating_sub(visible));
             }
         }
         if self.page != Page::Tasks {
             let offset = self.navigation[App::Tasks as usize].offset.min(self.tasks.len());
             let area = self.windows.task_area();
-            let visible = if area.is_some() {desktop_view::fullscreen::PROCESS_ROWS} else {VISIBLE};
+            let visible = if area.is_some() {((desktop_view::ui_height()-134)/27)} else {VISIBLE};
             let mut rows = [""; desktop_view::fullscreen::ROWS];
             let count = (self.tasks.len() - offset).min(visible);
             for (row, task) in rows.iter_mut().zip(&self.tasks[offset..]) { *row = &task.label; }
             view.background_monitor(&rows[..count], &self.tasks[offset..offset+count],self.tasks.len(),area,english);
         }
-        changed || network_changed
+        changed || network_changed || top_changed
     }
 
     pub(crate) fn settings_sampling(&self)->bool {self.page==Page::Settings && self.settings.network_visible()}
@@ -1379,11 +1770,20 @@ impl Session {
         if let Some(gate) = self.gate.as_mut() {
             // A clipboard chord must neither copy credentials nor type its final letter.
             if mods & (8 | 32) != 0 { return true; }
-            if usage == 0x2b {
-                gate.cycle(mods & 3 != 0);
+            gate.view.skip_greeting();
+            if usage==0x29 {gate.back();return true}
+            if matches!(gate.field,Field::Pin|Field::ConfirmPin) && (0x1e..=0x27).contains(&usage) {
+                return self.text((b'0'+(usage-0x1d)%10) as char);
+            }
+            if usage==0x2b || (gate.screen()==Screen::Setup && matches!(usage,0x4f..=0x52)) {
+                gate.cycle(mods & 3 != 0 || matches!(usage,0x50|0x52));
                 return true;
             }
             return false;
+        }
+        if mods==24 && matches!(usage,0x4f|0x50) {
+            self.switch_space(usage==0x4f);
+            return true;
         }
         if mods == 0 && (usage == 0x44 || usage == 0x29 && self.windows.immersive()) {
             if self.windows.focused().is_some() {
@@ -1399,6 +1799,10 @@ impl Session {
         }
         if self.home_overlay==desktop_view::home::Overlay::Quick && usage==0x17 && mods==0 {
             self.open(Page::Tasks);return true;
+        }
+        if usage == 0x13 && mods == 0 && self.page==Page::Preview && self.home_overlay==desktop_view::home::Overlay::None && self.media.as_ref().is_some_and(|m|m.audio()){
+            crate::virtio_sound::toggle();
+            return true;
         }
         if usage == 0x29 && mods == 0 && self.home_overlay != desktop_view::home::Overlay::None {
             self.home_overlay = desktop_view::home::Overlay::None;
@@ -1417,12 +1821,84 @@ impl Session {
             self.menu = None;
             return true;
         }
+        if self.page == Page::Terminal {
+            if self.terminal.top.is_some() && matches!((mods,usage),(8,0x06|0x07)|(0,0x29)){
+                self.terminal.top=None;
+                self.edited();
+                crate::uart::text("DESKTOP_SHELL_OK\n");
+                return true;
+            }
+            let handled = match (mods, usage) {
+                (8, 0x06) if !self.text_selected => {
+                    self.terminal.interrupt();
+                    self.terminal_caret = self.terminal.input.len();
+                    true
+                }
+                (8, 0x07) if !self.terminal.running() && self.terminal.input.is_empty() => {
+                    self.dismiss(true);
+                    return true;
+                }
+                (8, 0x15) => {
+                    self.terminal.reverse_history();
+                    self.terminal_caret = self.terminal.input.len();
+                    true
+                }
+                (8, 0x0f) => { self.terminal.output.clear(); true }
+                (0, 0x51 | 0x52) => {
+                    self.terminal.recall(usage == 0x52);
+                    self.terminal_caret = self.terminal.input.len();
+                    true
+                }
+                (0, 0x2b) => {
+                    // Complete only the prefix, keeping arguments after the caret.
+                    let suffix = self.terminal.input.split_off(self.terminal_caret);
+                    let prefix = self.terminal.input.clone();
+                    self.terminal.complete();
+                    if self.terminal.input.len() + suffix.len() > 192 { self.terminal.input = prefix; }
+                    self.terminal_caret = self.terminal.input.len();
+                    self.terminal.input.push_str(&suffix);
+                    true
+                }
+                _ => edit_terminal(&mut self.terminal.input, &mut self.terminal_caret, self.text_selected, usage, mods),
+            };
+            if handled {
+                self.edited();
+                return true;
+            }
+        }
         if matches!(self.page, Page::Terminal | Page::Search) && matches!(mods, 8 | 32)
             && matches!(usage, 0x04 | 0x06 | 0x1b | 0x19) {
             self.text_shortcut(usage);
             return true;
         }
         match usage {
+            0x1d if matches!(mods, 8 | 32) && matches!(self.page, Page::Files | Page::Bin) => {
+                if let Some(key) = &self.undo_key {
+                    self.notice = match files::restore(key) {
+                        Ok(()) => {
+                            self.undo_key = None;
+                            crate::uart::text("DESKTOP_UNDO_TRASH\n");
+                            Some(("Élément restauré", "Item restored"))
+                        }
+                        Err(crate::sysabi::EEXIST) => Some(("Nom déjà pris", "Name in use")),
+                        Err(_) => Some(("Restauration impossible", "Restore failed")),
+                    };
+                    self.pending_purge = false;
+                    self.last_click = None;
+                    self.refresh();
+                    self.full_bin = files::bin().is_ok_and(|v| !v.is_empty());
+                }
+            }
+            0x4f | 0x50 if mods==0 && self.page==Page::Preview && self.preview_parent==Page::Files => {
+                self.back();
+                self.move_selection(usage==0x4f);
+                self.quick_look();
+            }
+            0x2c if mods == 0 && self.page == Page::Preview => self.back(),
+            0x2c if mods == 0 && self.page == Page::Files => self.quick_look(),
+            0x2b if mods == 17 || mods == 18 => {
+                if let Some(app) = self.windows.previous_visible() { self.raise(app); }
+            }
             0x2b | 0x4f | 0x50 | 0x51 | 0x52 if self.page==Page::Settings && mods & !3==0 && self.settings.network_key(usage, mods & 3 != 0) => {}
             0x09 if matches!(mods,8 | 32) && self.page == Page::Settings => self.settings.focus_search(),
             0x3d | 0xf0 => self.open(Page::Search),
@@ -1442,6 +1918,11 @@ impl Session {
             0x28 if mods == 8 => self.place_window(WindowLayout::Max),
             0x50 if mods == 8 => self.place_window(WindowLayout::Left),
             0x4f if mods == 8 => self.place_window(WindowLayout::Right),
+            0x17 if mods & !3 == 8 && mods & 3 != 0 => {
+                if self.page != Page::Files { self.open(Page::Files); }
+                self.windows.paired();
+                self.pair_terminal = true;
+            }
             0x17 if mods == 8 => self.open(Page::Terminal),
             0x29 if mods & 8 != 0 && mods & 3 != 0 => self.open(Page::Tasks),
             0x2b if self.page == Page::Tasks => self.task_metric = if self.task_metric.is_none() { Some(0) } else { None },
@@ -1473,7 +1954,7 @@ impl Session {
             0x29 => self.back(),
             0x50 | 0x4f | 0x51 | 0x52 if self.page == Page::Files => {
                 let down = matches!(usage, 0x4f | 0x51);
-                let steps = if matches!(usage,0x51|0x52) { desktop_view::file_browser::columns(self.windows.file_area()) } else { 1 };
+                let steps = if matches!(usage,0x51|0x52) { self.windows.file_columns() } else { 1 };
                 for _ in 0..steps { self.move_selection(down); }
             }
             0x52 | 0x51 if self.page != Page::Settings => self.move_selection(usage == 0x51),
@@ -1482,4 +1963,60 @@ impl Session {
         }
         true
     }
+}
+
+// Terminal edits always operate on complete UTF-8 scalars. The position is
+// also the start of the next insertion, including after a clipboard paste.
+fn edit_terminal(line: &mut String, caret: &mut usize, selected: bool, usage: u8, mods: u8) -> bool {
+    let at = *caret;
+    let prev = || line[..at].char_indices().next_back().map_or(0, |(i, _)| i);
+    let next = || at + line[at..].chars().next().map_or(0, char::len_utf8);
+    let (start, end) = match (mods, usage) {
+        (0, 0x4a) => (0, 0),
+        (0, 0x4d) => (line.len(), line.len()),
+        (0, 0x50) => { *caret = if selected { 0 } else { prev() }; return true; }
+        (0, 0x4f) => { *caret = if selected { line.len() } else { next() }; return true; }
+        (0, 0x2a) => (prev(), at),
+        (0, 0x4c) => (at, next()),
+        (8, 0x18) => (0, at),
+        (8, 0x0e) => (at, line.len()),
+        (8, 0x1a) => {
+            let prefix = line[..at].trim_end();
+            (prefix.trim_end_matches(|c: char| !c.is_whitespace()).len(), at)
+        }
+        _ => return false,
+    };
+    if selected && !matches!(usage, 0x4a | 0x4d) {
+        line.clear();
+        *caret = 0;
+    } else {
+        if start != end { line.replace_range(start..end, ""); }
+        *caret = start;
+    }
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_edits_keep_utf8_boundaries() {
+    let mut line = String::from("écho 🐚 fin");
+    let mut at = line.len();
+    for (key, mods, expected, prefix) in [
+        (0x1a, 8, "écho 🐚 ", "écho 🐚 "),
+        (0x50, 0, "écho 🐚 ", "écho 🐚"),
+        (0x2a, 0, "écho  ", "écho "),
+        (0x4a, 0, "écho  ", ""),
+        (0x4f, 0, "écho  ", "é"),
+        (0x4c, 0, "ého  ", "é"),
+        (0x18, 8, "ho  ", ""),
+        (0x4d, 0, "ho  ", "ho  "),
+        (0x50, 0, "ho  ", "ho "),
+        (0x0e, 8, "ho ", "ho "),
+    ] {
+        assert!(edit_terminal(&mut line, &mut at, false, key, mods));
+        assert_eq!(line, expected);
+        assert_eq!(&line[..at], prefix);
+    }
+    assert!(edit_terminal(&mut line, &mut at, true, 0x4c, 0));
+    assert!(line.is_empty() && at == 0);
 }

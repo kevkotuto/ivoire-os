@@ -375,6 +375,8 @@ pub fn on_net_irq(frame: &mut Frame) {
 }
 
 pub extern "C" fn netd(_: usize) {
+    #[cfg(feature="desktop-session")]
+    sched::register_service(crate::sched_core::Service::Network);
     let saved = arch::irq_save();
     if sched::ticks_running() && crate::net::enable_rx_irq() {
         NETD_IRQ_TARGET.store(sched::current(), Relaxed);

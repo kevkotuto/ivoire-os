@@ -54,6 +54,7 @@ pub(crate) struct Entry {
 
 struct IndexedEntry {
     normalized_name: String,
+    normalized_path: String,
     entry: Entry,
 }
 
@@ -82,11 +83,26 @@ impl Index {
     }
 
     fn matches(&self, query: &str) -> Vec<Entry> {
-        self.entries
-            .iter()
-            .filter(|item| item.normalized_name.contains(query))
-            .map(|item| item.entry.clone())
-            .collect()
+        // Match terms in any order. A folder alone must not flood the result
+        // list with its descendants. Explicit paths may also match directly.
+        let mut terms = query.split_whitespace().peekable();
+        if terms.peek().is_none() { return Vec::new(); }
+        let mut hits = Vec::new();
+        for item in &self.entries {
+            let name = item.normalized_name.as_str();
+            let rank = if name == query { 0 }
+                else if name.split_once('.').is_some_and(|(stem,_)| stem == query) { 1 }
+                else if name.starts_with(query) { 2 }
+                else if name.contains(query) { 3 }
+                else if terms.clone().all(|t| name.contains(t)) { 4 }
+                else if (query.contains('/') || terms.clone().any(|t| name.contains(t)))
+                    && terms.clone().all(|t| item.normalized_path.contains(t)) { 5 }
+                else { continue };
+            hits.push((rank, item));
+        }
+        hits.sort_unstable_by_key(|(rank, item)| (*rank, item.normalized_name.len(),
+            &item.normalized_path, &item.entry.path));
+        hits.into_iter().map(|(_,item)| item.entry.clone()).collect()
     }
 
     #[cfg(not(test))]
@@ -142,7 +158,7 @@ pub(crate) fn ensure_home(fs: &mut Fs) -> Result<NodeId, FsError> {
                 let _ = fs.write(
                     note,
                     0,
-                    "Bienvenue dans ivOS.\nLe Classeur présente vos fichiers personnels.\n"
+                    "Bienvenue dans ivOS.\nNavi présente vos fichiers personnels.\n"
                         .as_bytes(),
                 );
             }
@@ -253,6 +269,7 @@ fn index_entries(fs: &Fs, home: NodeId) -> Result<Vec<IndexedEntry>, FsError> {
     Ok(entries
         .into_iter()
         .map(|entry| IndexedEntry {
+            normalized_path: folded(&String::from_utf8_lossy(&entry.path)),
             normalized_name: folded(&String::from_utf8_lossy(&entry.name)),
             entry,
         })
@@ -523,7 +540,7 @@ fn trash_at(
     home: NodeId,
     path: &[u8],
     commit: impl FnOnce(&Fs) -> Result<(), u64>,
-) -> Result<(), Error> {
+) -> Result<Vec<u8>, Error> {
     let (parent, name) = split_path(path)?;
     let parent = resolve(fs, home, parent)?;
     fs.lookup(parent, name)?;
@@ -546,7 +563,7 @@ fn move_to_bin(
     bin: NodeId,
     path: &[u8],
     commit: impl FnOnce(&Fs) -> Result<(), u64>,
-) -> Result<(), Error> {
+) -> Result<Vec<u8>, Error> {
     let mut serial = fs.next_serial();
     let (bucket, key) = loop {
         let key = alloc::format!("{serial:08x}");
@@ -564,7 +581,7 @@ fn move_to_bin(
             fs.undo_move(moved);
             return Err(Error::Commit(error));
         }
-        Ok(())
+        Ok(key.as_bytes().to_vec())
     })();
     if result.is_err() {
         fs.unlink_tree(bin, key.as_bytes())
@@ -647,12 +664,44 @@ pub(crate) fn personal_node(path: &[u8]) -> Result<NodeId, u64> {
 }
 
 #[cfg(not(test))]
+pub(crate) fn media_cache(path:&[u8])->Option<Vec<u8>>{
+    use sha2::{Digest,Sha256};
+    in_home(|fs,home|{
+        let cache=fs.lookup(fs.root(),b"previews")?;
+        let node=resolve(fs,home,path)?;
+        let size=fs.stat(node)?.size;
+        let mut digest=Sha256::new();
+        let mut buf=alloc::vec![0;8192];
+        let mut offset=0;
+        while offset<size {
+            let n=fs.read(node,offset,&mut buf)?;
+            if n==0{return Ok(None)}
+            digest.update(&buf[..n]);
+            offset+=n;
+        }
+        let mut key=[0;64];
+        let hex=b"0123456789abcdef";
+        for (pair,byte) in key.chunks_exact_mut(2).zip(digest.finalize()){
+            pair[0]=hex[(byte>>4) as usize]; pair[1]=hex[(byte&15) as usize];
+        }
+        let bucket=fs.lookup(cache,&key[..2])?;
+        let entry=fs.lookup(bucket,&key[2..])?;
+        let stat=fs.stat(entry)?;
+        if stat.kind!=Kind::File || stat.size>1<<20{return Ok(None)}
+        let mut bytes=alloc::vec![0;stat.size];
+        let read=fs.read(entry,0,&mut bytes)?;
+        bytes.truncate(read);
+        Ok(Some(bytes))
+    }).ok().flatten()
+}
+
+#[cfg(not(test))]
 pub(crate) fn preview(path: &[u8]) -> Result<Vec<u8>, u64> {
     in_home(|fs, home| Ok(preview_at(fs, home, path)?))
 }
 
 #[cfg(not(test))]
-pub(crate) fn trash(path: &[u8]) -> Result<(), u64> {
+pub(crate) fn trash(path: &[u8]) -> Result<Vec<u8>, u64> {
     in_home(|fs, home| trash_at(fs, home, path, commit_current))
 }
 
@@ -1018,6 +1067,27 @@ mod tests {
             Err(FsError::NotFound.into())
         );
         assert_eq!(bin_entries(&fs, home).unwrap(), [entry]);
+    }
+
+    #[test]
+    fn ranked_terms_and_exact_undo_follow_namespace_changes() {
+        let mut fs = Fs::new();
+        let home = ensure_home(&mut fs).unwrap();
+        let docs = fs.lookup(home, b"Documents").unwrap();
+        write_file(&mut fs, docs, "Étude 2026.pdf".as_bytes(), b"");
+        write_file(&mut fs, home, b"etude.txt", b"");
+        write_file(&mut fs, home, b"mon-etude", b"");
+        let mut index = Index::new();
+        index.refresh(&mut fs).unwrap();
+        assert_eq!(index.matches("etude")[0].name, b"etude.txt");
+        assert_eq!(index.matches("2026 documents etude").len(), 1);
+        assert_eq!(index.matches("documents").len(), 1);
+        let key = trash_at(&mut fs, home, b"etude.txt", |_| Ok(())).unwrap();
+        index.refresh(&mut fs).unwrap();
+        assert!(index.matches("etude.txt").is_empty());
+        restore_from_bin(&mut fs, home, &key, |_| Ok(())).unwrap();
+        index.refresh(&mut fs).unwrap();
+        assert_eq!(index.matches("etude.txt").len(), 1);
     }
 
     #[test]

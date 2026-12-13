@@ -48,11 +48,15 @@ class DesktopWindows(unittest.TestCase):
 
                 enroll(q)
                 wait_for(log, OPEN, guest)
+                deadline = time.monotonic() + 8
                 blank = frame()
+                while region(blank, 16, 436, 72, 28).count(bytes.fromhex("1d1b19")) < 1000:
+                    self.assertLess(time.monotonic(), deadline, "Apps launcher never appeared")
+                    blank = frame()
                 click(250, 449)
                 wait_for(log, b"DESKTOP_VIEW=files", guest)
                 source = frame()
-                # Classeur only occupies the trailing part of the title bar.
+                # Navi only occupies the trailing part of the title bar.
                 def colors(rect):
                     data = region(source, *rect)
                     return set(zip(data[::3], data[1::3], data[2::3]))
@@ -65,20 +69,32 @@ class DesktopWindows(unittest.TestCase):
                 mouse(340, 170)
                 cleared = frame()
                 self.assertEqual(region(source, 81, 270, 6, 14), region(cleared, 81, 270, 6, 14))
-                mouse(97, 250)
-                motion = set()
-                until = time.monotonic() + .35
-                while time.monotonic() < until:
-                    motion.add(region(capture(q, folder / "motion.ppm"), 80, 244, 12, 14))
-                expanded = frame()
-                motion.add(region(cleared, 80, 244, 12, 14))
-                motion.add(region(expanded, 80, 244, 12, 14))
+                # Sample both directions. Under load a QMP screendump can
+                # take longer than the animation's first few frames.
+                arrow = (80, 244, 12, 14)
+                rest = region(cleared, *arrow)
+                motion = {rest}
+                def animate_to(x, y):
+                    mouse(x, y)
+                    until = time.monotonic() + .5
+                    while time.monotonic() < until:
+                        motion.add(region(capture(q, folder / "motion.ppm"), *arrow))
+                    end = region(frame(), *arrow)
+                    motion.add(end)
+                    return end
+                self.assertNotEqual(animate_to(97, 250), rest)
+                self.assertEqual(animate_to(340, 170), rest)
                 self.assertGreaterEqual(len(motion), 3, "scanout should contain an intermediate arrow position")
-                self.assertNotEqual(region(expanded, 80, 244, 12, 14), region(cleared, 80, 244, 12, 14))
-                mouse(340, 170)
-                time.sleep(.22)
-                self.assertEqual(region(frame(), 80, 244, 12, 14), region(cleared, 80, 244, 12, 14))
+                # The left stop moves the complete frame, including its rail.
+                # A clamped drag must preserve every title pixel and its width.
                 mouse(430, 84, True)
+                mouse(150, 54, False)
+                at_edge = frame()
+                self.assertTrue(region(source, 540, 72, 132, 24) == region(at_edge, 472, 42, 132, 24),
+                                "Dragging to the left edge rescaled or clipped Navi")
+                self.assertTrue(region(source, 77, 188, 22, 96) == region(at_edge, 9, 158, 22, 96),
+                                "Detached or cropped left command rail")
+                mouse(362, 54, True)
                 mouse(370, 54, False)
                 moved = frame()
                 box = (56, 305, 10, 25)
@@ -103,9 +119,10 @@ class DesktopWindows(unittest.TestCase):
                 # Maximize Files and restore its exact dragged bounds.
                 click(28, 220)
                 maximized = frame()
-                self.assertNotEqual(region(maximized, 8, 55, 38, 45), region(focused, 8, 55, 38, 45))
+                self.assertNotEqual(region(maximized, 740, 55, 38, 45), region(focused, 740, 55, 38, 45))
+                self.assertGreater(region(maximized, 8, 194, 24, 86).count(bytes.fromhex("1d1b19")), 500)
                 command(q, "screendump", filename=str(target / "fenetre-agrandie.png"), format="png")
-                click(82, 20)
+                click(20, 269)
                 restored = frame()
                 self.assertEqual(region(moved, *overlap), region(restored, *overlap))
                 # Arrange in the bottom-right quarter; Settings remains visible underneath.
@@ -115,17 +132,30 @@ class DesktopWindows(unittest.TestCase):
                 tiled = frame()
                 self.assertEqual(region(tiled, 155, 112, 180, 78), region(stacked, 155, 112, 180, 78))
                 command(q, "screendump", filename=str(target / "fenetres-quart.png"), format="png")
+                # Maximizing a tiled app must return it to the same quarter.
+                click(418, 380)
+                expanded = frame()
+                self.assertTrue(region(expanded, *overlap) != region(tiled, *overlap))
+                click(20, 269)
+                self.assertTrue(region(frame(), 455, 257, 200, 81) == region(tiled, 455, 257, 200, 81))
                 # Minimize then reactivate from the dock, preserving the tiled bounds.
-                click(378, 345)
+                click(418, 353)
+                reveal_dock(q, 250)
                 minimized = frame()
+                # A click outside the rail merely raises Settings. Require the
+                # minimized Navi chip, not just a change in the overlap.
+                chip = (356, 401, 84, 14)
+                fill = bytes.fromhex("ecece6")
+                self.assertGreater(region(minimized, *chip).count(fill), 500)
                 self.assertNotEqual(region(tiled, 455, 257, 200, 81), region(minimized, 455, 257, 200, 81))
                 click(250, 449)
                 resumed = frame()
+                self.assertLess(region(resumed, *chip).count(fill), 100)
                 self.assertEqual(region(tiled, 455, 257, 200, 81), region(resumed, 455, 257, 200, 81))
                 # Left tiling reserves an on-screen gutter. Its Close button remains reachable.
                 press_shortcut(q, "ctrl", "left")
                 left_tiled = frame()
                 self.assertNotEqual(region(left_tiled, 9, 206, 20, 77), region(resumed, 9, 206, 20, 77))
                 command(q, "screendump", filename=str(target / "fenetre-rail-gauche.png"), format="png")
-                click(20, 280)
+                click(20, 296)
                 self.assertEqual(region(frame(), *overlap), region(stacked, *overlap))

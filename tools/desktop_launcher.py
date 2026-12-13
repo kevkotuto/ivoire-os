@@ -46,6 +46,9 @@ def main():
         index = options.index("file=data.img,if=none,id=hd1,format=raw,cache=writeback")
         options[index] = options[index].replace("cache=writeback", "snapshot=on")
         print("Mode exclusif : les modifications de cette session sont temporaires.", file=sys.stderr)
+    if (sys.platform == "darwin" and not args.terminal and config.get("audio") is True
+            and options[options.index("-display")+1].startswith("cocoa") and "-audiodev" not in options):
+        options += ["-audiodev","coreaudio,id=snd","-device","virtio-sound-device,audiodev=snd,streams=1"]
     return vm_guard.main([config["qemu"], *vm_guard.machine_options(options)])
 
 

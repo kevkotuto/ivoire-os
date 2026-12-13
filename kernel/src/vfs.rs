@@ -110,6 +110,47 @@ pub fn release_file(id: crate::openfiles::FileId) {
     }
 }
 
+/// Desktop redirection, relative to the personal directory. Returns one
+/// open-file reference. The shell grants READ for stdin or WRITE for stdout
+/// and releases its reference after the child has inherited its own.
+#[cfg(feature = "desktop-session")]
+pub(crate) fn shell_file(path: &[u8], write: bool, append: bool) -> Result<Object, ()> {
+    use crate::openfiles::{MAX_OPEN, NodeRef};
+    if (append && !write) || path.len() > PATH_MAX || path.starts_with(b"/") || path.ends_with(b"/") {
+        return Err(());
+    }
+    // Match tmpfs walk semantics for "." and repeated separators. Never
+    // expose the internal recovery directory through an alternate spelling.
+    let parts = path.split(|&b| b == b'/').filter(|s| !s.is_empty() && *s != b".");
+    if parts.clone().next() == Some(&b".bac-ivoire"[..]) || parts.count() > crate::tmpfs::MAX_DEPTH {
+        return Err(());
+    }
+    with_fs(|fs| with_files(|files| {
+        // Resolve and acquire under the same IRQ mask. Check capacity before
+        // creating or truncating a target, even on a saturated open table.
+        if files.used() == MAX_OPEN { return Err(()); }
+        let home = crate::desktop_files::ensure_home(fs).map_err(|_| ())?;
+        // walk_parent rejects ".." in every component, including the leaf.
+        let (parent, name) = fs.walk_parent(home, path).map_err(|_| ())?;
+        let node = match fs.lookup(parent, name) {
+            Ok(id) if fs.stat(id).map_err(|_| ())?.kind == Kind::File => id,
+            Err(FsError::NotFound) if write => fs.create(parent, name, Kind::File).map_err(|_| ())?,
+            _ => return Err(()),
+        };
+        fs.open(node).map_err(|_| ())?;
+        let Some(id) = files.create(NodeRef { slot: node.slot, serial: node.serial }, append) else {
+            fs.close(node);
+            return Err(());
+        };
+        if write && !append && fs.truncate(node, 0).is_err() {
+            let _ = files.release(id);
+            fs.close(node);
+            return Err(());
+        }
+        Ok(Object::File { slot: id.slot, serial: id.serial })
+    }))
+}
+
 /// `read` on a file capability: up to `out.len()` bytes at the cursor, which moves by what was read; 0 at the end.
 pub fn file_read(id: crate::openfiles::FileId, out: &mut [u8]) -> Result<usize, u64> {
     let saved = arch::irq_save(); // cursor and data change together or not at all
@@ -252,7 +293,7 @@ pub(crate) fn sync_fs(fs: &Fs, progress: Option<&mut dyn FnMut()>) -> Result<u64
 #[cfg(feature = "desktop-session")]
 pub(crate) enum DesktopAccountRecord<const N: usize> {
     Missing,
-    Present([u8; N]),
+    Present([u8; N], usize),
     Invalid,
     Unavailable,
 }
@@ -272,14 +313,31 @@ pub(crate) fn desktop_account_record<const N: usize>() -> DesktopAccountRecord<N
             Err(FsError::NotFound) if can_enroll() => return Missing,
             Err(_) => return Unavailable,
         };
-        if !fs.stat(node).is_ok_and(|stat| stat.kind == Kind::File && stat.size == N) {
+        if !fs.stat(node).is_ok_and(|stat| stat.kind == Kind::File && stat.size <= N) {
             return Invalid;
         }
         let mut record = [0; N];
         match fs.read(node, 0, &mut record) {
-            Ok(count) if count == N => Present(record),
+            Ok(count) => Present(record,count),
             _ => Invalid,
         }
+    })
+}
+
+#[cfg(feature = "desktop-session")]
+pub(crate) fn replace_desktop_account_record(old:&[u8], new:&[u8])->Result<(),u64>{
+    with_fs(|fs|{
+        let Persistence::Writable(previous) = (unsafe { PERSISTENCE }) else {
+            return Err(sysabi::EIO);
+        };
+        let root=fs.root();
+        let node=fs.lookup(root,DESKTOP_ACCOUNT_NAME).map_err(fs_errno)?;
+        if read_whole_fs(fs,node)? != old {return Err(sysabi::EIO)}
+        let result=write_preference(fs,root,DESKTOP_ACCOUNT_NAME,new,None);
+        if result==Err(sysabi::EIO) {
+            unsafe { PERSISTENCE=Persistence::ReadOnly(previous) };
+        }
+        result
     })
 }
 
@@ -366,7 +424,10 @@ fn write_preference(fs: &mut Fs, etc: NodeId, name: &[u8], bytes: &[u8], progres
     Ok(())
 }
 
-pub(crate) fn network_preference(name: &[u8]) -> Result<Vec<u8>, u64> {
+pub(crate) use desktop_preference as network_preference;
+pub(crate) use set_desktop_preference as set_network_preference;
+
+pub(crate) fn desktop_preference(name: &[u8]) -> Result<Vec<u8>, u64> {
     with_fs(|fs| {
         let etc = fs.lookup(fs.root(), b"etc").map_err(fs_errno)?;
         let node = fs.lookup(etc, name).map_err(fs_errno)?;
@@ -377,7 +438,7 @@ pub(crate) fn network_preference(name: &[u8]) -> Result<Vec<u8>, u64> {
     })
 }
 
-pub(crate) fn set_network_preference(name: &[u8], bytes: &[u8]) -> Result<(), u64> {
+pub(crate) fn set_desktop_preference(name: &[u8], bytes: &[u8]) -> Result<(), u64> {
     if bytes.len() > 4096 {
         return Err(sysabi::EINVAL);
     }

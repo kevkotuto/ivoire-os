@@ -44,7 +44,7 @@ impl Geometry {
         }
     }
     fn network_width(self) -> usize {
-        self.detail.w.min(super::WIDTH - 298)
+        self.detail.w.min(super::ui_width() - 298)
     }
     fn sample(self) -> Rect {
         Rect::new(self.rows.x + 1, self.rows.y + 141, self.rows.w - 2, 38)
@@ -67,7 +67,7 @@ impl Geometry {
         }
         if self.rows.contains(x, y) {
             return (
-                CONTENT.x as i32 + 1,
+                CONTENT.x as i32 + (x-self.rows.x as i32)*402/self.rows.w as i32,
                 CONTENT.y as i32 + y - self.rows.y as i32,
             );
         }
@@ -84,6 +84,53 @@ impl super::windows::Windows {
         let head = if self.fullscreen(app) { 0 } else { 38 };
         Some(Rect::new(0, head, f.w, f.h - head))
     }
+    /// Return the actual painted bounds, including any fit applied to a tiled pane.
+    pub(super) fn settings_hover(&self, state: &Settings, en: bool, (x, y): (i32, i32)) -> Option<Rect> {
+        let app = super::windows::App::Settings;
+        let frame = self.frame(app);
+        if !frame.contains(x, y) || self.fullscreen(app) && self.top_revealed && y < 70 {
+            return None;
+        }
+        let area = self.settings_area();
+        let geo = Geometry::new(area);
+        let (px, py) = self.settings_point(state, x, y);
+        let r = if SIDE.contains(px, py) {
+            let i = (py as usize - SIDE.y) / 42;
+            // Match the filtered list. Keep the active section's highlight unchanged.
+            if state.sections(en).nth(i)? == state.section {
+                return None;
+            }
+            Rect::new(geo.nav.x, geo.nav.y + i * 42, geo.nav.w, 38)
+        } else if CONTENT.contains(px, py) {
+            let offset = py as usize - CONTENT.y;
+            let rows = geo.rows;
+            match state.section {
+                Section::General if offset < 156 => Rect::new(rows.x, rows.y + offset / 52 * 52, rows.w, 47),
+                Section::Input if offset < 104 => Rect::new(rows.x, rows.y + offset / 52 * 52, rows.w, 47),
+                Section::Display if offset < 52 => {
+                    let tile = (px as usize - CONTENT.x) * 4 / CONTENT.w;
+                    Rect::new(rows.x + tile * rows.w / 4, rows.y, rows.w / 4 - 5, 48)
+                }
+                Section::Display if (54..=84).contains(&offset) => Rect::new(rows.x, rows.y + 54, rows.w, 31),
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+        let bounds = if area.is_some() {
+            Rect::new(frame.x + r.x, frame.y + r.y, r.w, r.h)
+        } else {
+            let dst = app.fitted(frame);
+            Rect::new(
+                dst.x + (r.x - WINDOW.x) * dst.w / WINDOW.w,
+                dst.y + (r.y - WINDOW.y) * dst.h / WINDOW.h,
+                r.w * dst.w / WINDOW.w,
+                r.h * dst.h / WINDOW.h,
+            )
+        };
+        bounds.contains(x, y).then_some(bounds)
+    }
+
     pub(crate) fn settings_point(&self, state: &Settings, x: i32, y: i32) -> (i32, i32) {
         let app = super::windows::App::Settings;
         let Some(area) = self.settings_area() else {
@@ -128,6 +175,7 @@ impl Section {
 }
 
 pub struct Settings {
+    display: super::display::Preferences,
     section: Section,
     network: network::Network,
     query: String,
@@ -138,8 +186,10 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn panel_id(&self)->usize { self.section as usize }
     pub fn new() -> Self {
         Self {
+            display: super::display::Preferences::current(),
             section: Section::General,
             network: network::Network::new(),
             query: String::new(),
@@ -158,9 +208,9 @@ impl Settings {
                 (Section::General, _) => "",
                 (Section::Input, true) => "keyboard typing language input",
                 (Section::Input, false) => "clavier disposition langue saisie",
-                (Section::Display, true) => "resolution scale screen gpu",
+                (Section::Display, true) => "resolution scale screen gpu wallpaper background animated motion",
                 (Section::Display, false) => {
-                    "résolution resolution échelle ecran écran moniteur gpu"
+                    "résolution resolution échelle ecran écran moniteur gpu fond animé anime personnalisation"
                 }
                 (Section::Clock, true) => "clock utc date time",
                 (Section::Clock, false) => "horloge utc date heure",
@@ -308,6 +358,7 @@ impl Settings {
         if CONTENT.contains(x, y) {
             let index = (y as usize - CONTENT.y) / 52;
             match self.section {
+                Section::Display => self.display.click(x as usize-CONTENT.x,y as usize-CONTENT.y),
                 Section::General if index < 3 => self.select(SECTIONS[1 + index]),
                 Section::Input if index == 0 => return Action::Language,
                 Section::Input if index == 1 => return Action::Layout,
@@ -320,50 +371,19 @@ impl Settings {
 
 impl Canvas {
     fn section_icon(&self, section: Section, x: usize, y: usize) {
-        let color = match section {
-            Section::General => 0x77788c,
-            Section::Input => 0x6266b2,
-            Section::Display => 0x5478ac,
-            Section::Clock => 0x3d8785,
-            Section::Network => 0x39816a,
-        };
-        self.dock_shape(Rect::new(x, y, 24, 24), 7, color, color);
-        let line = |a, b, w, h| self.fill(Rect::new(x + a, y + b, w, h), WHITE);
-        match section {
-            Section::General => {
-                for (v, k) in [(7, 9), (12, 14), (17, 8)] {
-                    line(5, v, 14, 1);
-                    line(k, v - 2, 2, 5);
-                }
-            }
-            Section::Input => {
-                for v in [7, 11] {
-                    for u in [5, 9, 13, 17] {
-                        line(u, v, 2, 2);
-                    }
-                }
-                line(7, 16, 10, 2);
-            }
-            Section::Display => {
-                line(4, 6, 16, 2);
-                line(4, 8, 2, 8);
-                line(18, 8, 2, 8);
-                line(4, 15, 16, 2);
-                line(11, 17, 2, 2);
-                line(8, 19, 8, 1);
-            }
-            Section::Network => {
-                line(4, 6, 16, 10);
-                self.fill(Rect::new(x + 6, y + 8, 12, 6), color);
-                line(10, 16, 4, 2);
-                line(7, 18, 10, 2);
-            }
+        let art = match section {
+            Section::General => 13,
+            Section::Input => 14,
+            Section::Display => 15,
+            Section::Network => 16,
             Section::Clock => {
-                self.dock_shape(Rect::new(x + 4, y + 4, 16, 16), 8, WHITE, WHITE);
-                self.fill(Rect::new(x + 11, y + 7, 2, 6), color);
-                self.fill(Rect::new(x + 12, y + 12, 5, 2), color);
+                self.dock_shape(Rect::new(x,y,24,24),12,WHITE,0x5398ad);
+                self.fill(Rect::new(x+11,y+5,2,8),INK);
+                self.fill(Rect::new(x+12,y+12,6,2),INK);
+                return;
             }
-        }
+        };
+        self.file_art(art,x+1,y+1,22);
     }
 
     pub(super) fn hub(
@@ -375,14 +395,14 @@ impl Canvas {
         area: Option<Rect>,
     ) {
         let l = |en_text, fr_text| if en { en_text } else { fr_text };
-        let sidebar = 0xeae7f1;
+        let sidebar = 0xdedfd9;
         let geo = Geometry::new(area);
         if let Some(frame) = area {
             self.fill(frame, PAPER);
             self.fill(geo.side, sidebar);
             self.fill(
                 Rect::new(geo.side.x + geo.side.w - 1, geo.side.y, 1, geo.side.h),
-                0xd4d0e2,
+                0xbed8e8,
             );
         } else {
             self.border(WINDOW, WINDOW_EDGE, PAPER);
@@ -399,7 +419,7 @@ impl Canvas {
             geo.search,
             13,
             WHITE,
-            if state.searching { 0x6558ae } else { 0xc8c5d3 },
+            if state.searching { 0x217bb4 } else { 0xb9d6e8 },
         );
         let search_text = if state.query.is_empty() {
             l("Search", "Rechercher")
@@ -420,8 +440,8 @@ impl Canvas {
                 self.dock_shape(
                     Rect::new(geo.nav.x, y, geo.nav.w, 38),
                     9,
-                    0xd5ceee,
-                    0xd5ceee,
+                    0xfbfaf7,
+                    0xfbfaf7,
                 );
             }
             self.section_icon(section, geo.nav.x + 8, y + 7);
@@ -442,7 +462,7 @@ impl Canvas {
                 MUTED,
             );
         }
-        self.dock_shape(geo.detail, 13, 0xeae7f5, 0xeae7f5);
+        self.dock_shape(geo.detail, 13, 0xf4f4f1, 0xf4f4f1);
         self.section_icon(state.section, geo.detail.x + 16, geo.detail.y + 17);
         if state.network_visible() {
             self.label(
@@ -483,13 +503,6 @@ impl Canvas {
             INK,
         );
         let date = minute.map(|m| crate::desktop_clock::labels(m, en));
-        let resolution = if super::WIDTH == 1200 {
-            "2400 x 1440"
-        } else if self.scale == 2 {
-            "1600 x 960"
-        } else {
-            "800 x 480"
-        };
         let rows: &[(&str, &str)] = match state.section {
             Section::Network => &[],
             Section::General => &[
@@ -501,25 +514,7 @@ impl Canvas {
                 (l("Language", "Langue"), l("English", "Français")),
                 (l("Keyboard", "Clavier"), layout),
             ],
-            Section::Display => &[
-                (l("Resolution", "Résolution"), resolution),
-                (
-                    l("Scale", "Échelle"),
-                    if self.scale == 2 { "200 %" } else { "100 %" },
-                ),
-                (
-                    l("Display device", "Périphérique"),
-                    if crate::virtio_gpu::active() {
-                        "VirtIO GPU 2D"
-                    } else {
-                        "RAM framebuffer"
-                    },
-                ),
-                (
-                    l("Rendering", "Rendu"),
-                    l("CPU composition", "Composition CPU"),
-                ),
-            ],
+            Section::Display => return self.display_panel(geo.rows,state.display,en),
             Section::Clock => &[
                 (
                     l("Time (UTC)", "Heure (UTC)"),
@@ -536,8 +531,8 @@ impl Canvas {
             self.dock_shape(
                 Rect::new(geo.rows.x, y, geo.rows.w, 47),
                 10,
-                0xf0edf5,
-                0xe6e2ef,
+                0xf0f8fc,
+                0xcfe4ef,
             );
             self.label(geo.rows.x + 16, y + 29, title, Font::Body, INK);
             let width = value
@@ -577,7 +572,7 @@ impl Canvas {
                 geo.sample(),
                 11,
                 WHITE,
-                if state.typing { 0x8274b7 } else { 0xcecbdd },
+                if state.typing { 0x2c82b0 } else { 0xbbd8e6 },
             );
             let sample = VisibleText::tail(&state.sample, geo.rows.w - 30, self);
             self.text(

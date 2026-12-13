@@ -40,13 +40,15 @@ def install(directory, image, *, graphics="ramfb"):
     args = options(absolute_pointer=mac, graphics=graphics) + qemu_rng_options()
     fixture = Path(args[args.index("-dtb") + 1])
     for source, name in ((fixture, "machine.dtb"), (DISK, "disk0.img"), (image, "kernel.elf"),
+                         (ROOT / "third_party/jerryscript/LICENSE.txt", "JerryScript-LICENSE.txt"),
                          (ROOT / "kernel/assets/desktop-font/OFL.txt", "Inter-OFL.txt"),
+                         (ROOT / "kernel/assets/desktop-font/LICENCE.txt", "Ubuntu-LICENCE.txt"),
                          (Path(vm_guard.__file__), "vm_guard.py"),
                          (ROOT / "tools/desktop_launcher.py", "desktop_launcher.py")):
         store(directory / name, source.read_bytes())
     # Paths are relative to the installed launcher so the instance may be moved.
     args[args.index("-dtb") + 1] = "machine.dtb"
-    args[args.index("-display") + 1] = "cocoa,show-cursor=off,zoom-to-fit=on,zoom-interpolation=on" if mac else "gtk"
+    args[args.index("-display") + 1] = "cocoa,show-cursor=off,full-screen=on,zoom-to-fit=on,zoom-interpolation=on" if mac else "gtk"
     args[args.index("-chardev") + 1] = "null,id=uart0"
     for idx, opt in enumerate(args):
         if opt.startswith(f"file={DISK1},"):
@@ -57,7 +59,7 @@ def install(directory, image, *, graphics="ramfb"):
     qemu = shutil.which("qemu-system-aarch64")
     if not qemu:
         raise SystemExit("QEMU ARM64 introuvable")
-    store(directory / "machine.json", json.dumps({"qemu": qemu, "options": args}, indent=2).encode())
+    store(directory / "machine.json", json.dumps({"qemu": qemu, "options": args, "audio": mac}, indent=2).encode())
     return directory / "desktop_launcher.py"
 
 

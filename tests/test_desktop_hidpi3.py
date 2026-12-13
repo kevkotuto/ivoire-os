@@ -46,22 +46,36 @@ class Native3x(unittest.TestCase):
                     enroll(q)
                     wait_for(serial,OPEN,guest)
                     move(205,170)
-                    time.sleep(.6)
-                    base=shot()
-                    self.assertEqual(base[1],2400)
-                    self.assertEqual(len(base[0]),2400*1440*3)
-                    # Count the clock’s native ink pixels at native 2x UI density.
-                    clock=region(base,465,73,270,70)
-                    self.assertGreater(clock.count(bytes.fromhex("3d386d")),1700)
-                    right=region(base,1182,702,18,18)
-                    move(1199,719)
-                    deadline=time.monotonic()+5
-                    while time.monotonic()<deadline:
-                        if region(shot(),1182,702,18,18)!=right: break
-                    else: self.fail("high-density pointer did not reach the bottom-right pixel")
+                    # Session creation precedes the first completed presentation.
+                    # Wait for the white clock at native UI density on scanout.
+                    deadline = time.monotonic() + 8
+                    while True:
+                        base = shot()
+                        self.assertEqual(base[1], 2400)
+                        self.assertEqual(len(base[0]), 2400 * 1440 * 3)
+                        clock = region(base, 465, 73, 270, 70)
+                        launcher = region(base, 16, 676, 72, 28)
+                        if (clock.count(b"\xff" * 3) > 1700
+                                and launcher.count(bytes.fromhex("1d1b19")) > 1000):
+                            break
+                        self.assertLess(time.monotonic(), deadline, "Desktop clock never appeared")
+                        time.sleep(.08)
+                    # Exclude the antialiased edge of the system tray, which
+                    # may be painted after the launcher in the first frame.
+                    corner = (1184, 704, 16, 16)
+                    right = region(base, *corner)
+                    ink = bytes.fromhex("666970")
+                    self.assertNotIn(ink, right)
+                    move(1199, 719)
+                    deadline = time.monotonic() + 5
+                    while region(shot(), *corner).count(ink) < 100:
+                        self.assertLess(time.monotonic(), deadline, "Pointer did not reach the corner")
+                        time.sleep(.04)
                     move(205,170)
-                    time.sleep(.4)
-                    self.assertEqual(region(shot(),1182,702,18,18),right)
+                    deadline = time.monotonic() + 5
+                    while region(shot(), *corner) != right:
+                        self.assertLess(time.monotonic(), deadline, "Cursor left a trace at the corner")
+                        time.sleep(.04)
                     if cap:=os.environ.get("IVOIRE_DESKTOP_CAPTURES"):
                         command(q,"screendump",filename=str(Path(cap).resolve()/f"bureau-3x-{graphics}.png"),format="png")
                     for x, page in ((455,b"files"),(551,b"search"),(650,b"settings"),(740,b"bin")):
@@ -70,12 +84,16 @@ class Native3x(unittest.TestCase):
                     wait_for(serial,b"DESKTOP_VIEW=terminal",guest)
                     press_shortcut(q,"ctrl","shift","esc")
                     wait_for(serial,b"DESKTOP_VIEW=tasks",guest)
-                    press_shortcut(q,"ctrl","ret")
-                    time.sleep(.5)
-                    deadline=time.monotonic()+8
-                    while region(shot(),465,73,270,70)==clock and time.monotonic()<deadline:
+                    # While floating, Tasks starts below the old clock position.
+                    # Opening the workspace hides the clock even in exposed desk space.
+                    deadline = time.monotonic() + 8
+                    while region(shot(), 465, 73, 270, 70).count(b"\xff" * 3) > 100:
+                        self.assertLess(time.monotonic(), deadline, "Desktop clock remained above open windows")
                         time.sleep(.08)
-                    self.assertTrue(region(shot(),465,73,270,70)!=clock,"Maximized window did not cover the desktop clock")
+                    press_shortcut(q, "ctrl", "ret")
+                    while region(shot(), 465, 73, 270, 70).count(bytes.fromhex("e8ebf5")) < 500:
+                        self.assertLess(time.monotonic(), deadline, "Maximized Tasks did not reach the top")
+                        time.sleep(.08)
                     # Visiting Files again uses its retained surface after opening every app and the search palette.
                     app(455,b"files")
                     # Place Files at the bottom-right beyond both limits of the old 800×480 workspace.
@@ -85,7 +103,7 @@ class Native3x(unittest.TestCase):
                         deadline=time.monotonic()+5
                         while time.monotonic()<deadline:
                             frame=shot()
-                            if region(frame,*box).count(bytes.fromhex("153254"))>10:
+                            if region(frame,*box).count(bytes.fromhex("232522"))>10:
                                 return frame
                             time.sleep(.04)
                         self.fail(f"Window title did not reach {box}")
@@ -95,14 +113,17 @@ class Native3x(unittest.TestCase):
                     # Use its exterior maximize, then the maximized Arrange menu to tile bottom-right.
                     move(588,562,True); move(588,562,False)
                     time.sleep(.3)
-                    move(28,20,True); move(28,20,False)
+                    move(20,319,True); move(20,319,False)
                     time.sleep(.25)
-                    move(72,174,True); move(72,174,False)
+                    move(72,438,True); move(72,438,False)
                     tiled=title_at((1000,365,180,26))
                     self.assertTrue(region(tiled,840,520,160,82)!=region(base,840,520,160,82))
-                    # A 594×354 quarter fits the 576×342 app without resampling:
-                    # the same row glyphs remain byte-identical at the new origin.
-                    self.assertTrue(region(dragged,644,488,130,28)==region(tiled,643,472,130,28),"Row raster changed after tiling")
+                    # The right quarter reserves 40 px for controls. Tabs wrap
+                    # to their own row. Both layouts still draw native text.
+                    heading = region(dragged, 799, 426, 130, 28)
+                    self.assertGreater(heading.count(bytes.fromhex("faf7ef")), 50)
+                    self.assertTrue(heading == region(tiled, 828, 445, 130, 28),
+                                    "File browser heading was resampled after tiling")
 
 
     def test_original_logical_geometry_at_1x_and_2x(self):

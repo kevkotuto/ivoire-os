@@ -20,16 +20,20 @@ NAMES = [
     "installer",
     "download",
     "paste",
+    "user",
+    "keyboard",
+    "display",
+    "ethernet",
 ]
 SIZE = 64
 
 
-def archive_poses(atlas):
-    """Nine opening poses. The APNG closes using the same poses in reverse."""
-    source = Image.open(ROOT / "docs/design/icones/systeme/apng/archive.apng")
+def poses(atlas, name):
+    """Encode changed scanline spans against the static indexed sprite."""
+    source = Image.open(ROOT / f"docs/design/icones/systeme/apng/{name}.apng")
     bounds = source.convert("RGBA").getchannel("A").getbbox()
     icon_size = 512 + SIZE * SIZE
-    start = NAMES.index("archive") * icon_size
+    start = NAMES.index(name) * icon_size
     art = atlas[start : start + icon_size]
     palette = [tuple(art[i : i + 4]) for i in range(0, 512, 4)]
 
@@ -49,7 +53,7 @@ def archive_poses(atlas):
 
     base = pixels()
     offsets, runs = [], bytearray()
-    for frame in range(1, 18, 2):
+    for frame in (range(1, 18, 2) if name == "archive" else range(3, 24, 4)):
         source.seek(frame)
         pose = pixels()
         offsets.append(len(runs))
@@ -69,9 +73,24 @@ def archive_poses(atlas):
                 pos = y * SIZE + x
                 runs.append(nearest(pose[pos]) if x in indices else art[512 + pos])
     offsets.append(len(runs))
-    (ROOT / "kernel/assets/file-icons/zip-poses.idx").write_bytes(
-        b"".join(i.to_bytes(2, "little") for i in offsets) + runs
-    )
+    return b"".join(i.to_bytes(2, "little") for i in offsets) + runs
+
+
+def packed(data):
+    from itertools import groupby
+    body = bytearray()
+    offsets = []
+    for i in range(0, len(data), 4608):
+        offsets.append(len(body))
+        body.extend(data[i:i+512])
+        for value, group in groupby(data[i+512:i+4608]):
+            count = len(list(group))
+            while count:
+                size = min(count, 255)
+                body.extend((size, value))
+                count -= size
+    offsets.append(len(body))
+    return b"".join(n.to_bytes(4, "little") for n in offsets) + body
 
 
 def main():
@@ -89,7 +108,18 @@ def main():
         data.extend(bytes(palette[:512]).ljust(512, b"\0"))
         data.extend(indexed.tobytes())
     (ROOT / "kernel/assets/file-icons/gallery.idx").write_bytes(data)
-    archive_poses(data)
+    folder = ROOT / "kernel/assets/file-icons"
+    (folder / "gallery.rle").write_bytes(packed(data))
+    (folder / "zip-poses.idx").write_bytes(poses(data, "archive"))
+    motion = bytearray()
+    offsets = []
+    for name in NAMES[:11]:
+        offsets.append(len(motion))
+        if name != "archive":
+            motion.extend(poses(data, name))
+    (folder / "motion.idx").write_bytes(
+        b"".join(i.to_bytes(4, "little") for i in offsets) + motion
+    )
 
 
 if __name__ == "__main__":

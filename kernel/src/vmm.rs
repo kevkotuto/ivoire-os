@@ -2,7 +2,7 @@
 //!
 //! The window (1 GiB at `KERNEL_BASE + 0x1_0000_0000`) is outside the direct map. Page-table pages for it are taken
 //! from the frame allocator on demand and **never freed** (links are created once; this keeps SMP simple and safe).
-//! A stack slot is 64 KiB: 16 KiB unmapped guard, 32 KiB of stack, 16 KiB unmapped guard. Descriptors are encoded by
+//! Each stack has two 16 KiB unmapped guards. The desktop uses a larger stack for session teardown. Descriptors are encoded by
 //! the same code as the boot tables (`pagetable.rs`).
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
@@ -15,11 +15,13 @@ use crate::slots::SlotMap;
 
 pub const WINDOW_BASE: u64 = KERNEL_BASE + 0x1_0000_0000;
 const WINDOW_L1_INDEX: usize = 4;
-pub const SLOT_SIZE: u64 = 64 * 1024;
+pub const SLOT_SIZE: u64 = 2 * GUARD_SIZE + STACK_SIZE;
 pub const GUARD_SIZE: u64 = 16 * 1024;
-pub const STACK_PAGES: usize = 8;
+// The input worker can replace a session while disposing the previous DNS
+// state and clipboard. Keep the extra headroom specific to that profile.
+pub const STACK_PAGES: usize = if cfg!(feature = "desktop-session") { 12 } else { 8 };
 pub const STACK_SIZE: u64 = STACK_PAGES as u64 * PAGE_SIZE;
-/// 4096 slots: 256 MiB of virtual space, far more than the frames that could back them.
+/// 4096 slots: at most 320 MiB of virtual space, far more than the frames that could back them.
 const SLOTS: usize = 4096;
 const ADDRESS_MASK: u64 = 0x0000_ffff_ffff_f000;
 

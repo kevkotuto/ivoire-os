@@ -61,6 +61,8 @@ fn start_ssh_admin() {
 }
 
 pub fn run() -> ! {
+    #[cfg(feature="desktop-session")]
+    crate::desktop_view::display::load();
     #[cfg(feature = "desktop-session")]
     if crate::ramfb::init() {
         uart::text(if crate::virtio_gpu::active() { "DISPLAY=virtio-gpu-2d\n" } else { "RAMFB=ready\n" });

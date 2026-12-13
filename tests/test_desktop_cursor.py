@@ -188,8 +188,8 @@ class DesktopCursor(unittest.TestCase):
         with self.desktop() as (qmp, ppm, _, _):
             frame = capture(qmp, ppm)
             for x, y, inward_x, inward_y, fill in (
-                (70, 62, 1, 1, "edf6ff"), (729, 62, -1, 1, "edf6ff"),
-                (70, 417, 1, -1, "e6f1fd"), (729, 417, -1, -1, "f4f9ff"),
+                (70, 62, 1, 1, "f4f4f1"), (729, 62, -1, 1, "f4f4f1"),
+                (70, 417, 1, -1, "efefec"), (729, 417, -1, -1, "fbfaf7"),
             ):
                 with self.subTest(corner=(x, y)):
                     outside = region(frame, x, y - inward_y, 1, 1)
@@ -212,7 +212,7 @@ class DesktopCursor(unittest.TestCase):
             scale = frame[1] // 800
             for x, y, w, h in ((289, 285, 387, 48), (496, 135, 180, 38), (496, 195, 180, 38)):
                 for cx, cy in ((x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1)):
-                    self.assertEqual(region(frame, cx, cy, 1, 1), bytes.fromhex("f4f9ff") * scale**2)
+                    self.assertEqual(region(frame, cx, cy, 1, 1), bytes.fromhex("fbfaf7") * scale**2)
                 self.assertNotEqual(region(frame, x + w // 2, y, 1, 1), region(frame, x, y, 1, 1))
 
             box = (289, 285, 387, 48)

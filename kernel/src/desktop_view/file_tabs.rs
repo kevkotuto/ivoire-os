@@ -1,5 +1,6 @@
 //! File window tab strip. Hit testing uses the same native rectangles as painting.
-use super::{Canvas, Font, INK, MUTED, PAPER, Rect, WHITE};
+use super::{Canvas, Font, Rect};
+use super::file_browser::{APRICOT, BASE, BAR, EDGE, INK, MUTED, SURFACE};
 use alloc::{string::String, vec::Vec};
 
 #[derive(Default)]
@@ -161,17 +162,16 @@ impl FileTabs {
     pub(super) fn draw(&self, c: &Canvas, english: bool, origin: (usize, usize)) {
         let shift = |r: Rect| Rect::new(origin.0 + (r.x - 129), origin.1 + (r.y - 110), r.w, r.h);
         if origin == (129, 110) {
-            c.fill(Rect::new(129, 110, 352, 40), PAPER);
+            c.fill(Rect::new(129, 110, 352, 40), BAR);
         }
         for i in self.visible() {
             let rect = shift(self.rect(i));
             let active = i == self.active;
-            c.dock_shape(
-                rect,
-                7,
-                if active { 0xe3e1f6 } else { 0xf0eff8 },
-                if active { 0xb3afd8 } else { 0xdcdbe8 },
-            );
+            let ink = if active { INK } else { MUTED };
+            if active {
+                c.dock_shape(rect, 7, SURFACE, SURFACE);
+                c.fill(Rect::new(rect.x + 9, rect.y + 27, rect.w - 18, 2), APRICOT);
+            }
             let name = self.tabs[i]
                 .path
                 .rsplit(|&b| b == b'/')
@@ -196,18 +196,17 @@ impl FileTabs {
                     text.chars(),
                     font,
                     limit.saturating_sub(dots),
-                    INK,
+                    ink,
                 );
-                c.text(end, rect.y + 19, "...".chars(), font, limit, INK);
+                c.text(end, rect.y + 19, "...".chars(), font, limit, ink);
             } else {
-                c.text(x, rect.y + 19, text.chars(), font, limit, INK);
+                c.text(x, rect.y + 19, text.chars(), font, limit, ink);
             }
             if active {
                 let close = Self::close_rect(rect);
                 let x = close.x + 7;
-                for k in 0..7 {
-                    c.fill(Rect::new(x + k, rect.y + 11 + k, 1, 1), MUTED);
-                    c.fill(Rect::new(x + 6 - k, rect.y + 11 + k, 1, 1), MUTED);
+                for d in [-3, 3] {
+                    c.tinted_stroke((x+3) as i32,(rect.y+14) as i32,(-3,d),(3,-d),(0,0),MUTED);
                 }
             }
         }
@@ -222,15 +221,15 @@ impl FileTabs {
             }
         }
         let plus = shift(self.plus());
-        c.dock_shape(plus, 7, 0x59528a, 0x4e477a);
-        c.fill(Rect::new(plus.x + 11, plus.y + 14, 12, 2), WHITE);
-        c.fill(Rect::new(plus.x + 16, plus.y + 9, 2, 12), WHITE);
+        c.dock_shape(plus, 9, BASE, BASE);
+        c.fill(Rect::new(plus.x + 11, plus.y + 14, 12, 2), APRICOT);
+        c.fill(Rect::new(plus.x + 16, plus.y + 9, 2, 12), APRICOT);
         if !self.destinations.is_empty() {
             c.dock_shape(
                 shift(Rect::new(299, 146, 176, 8 + 28 * self.destinations.len())),
                 9,
-                WHITE,
-                0xc7c4db,
+                SURFACE,
+                EDGE,
             );
             for (i, path) in self.destinations.iter().enumerate() {
                 let rect = shift(Self::option(i));

@@ -22,6 +22,9 @@ fn distributor_read(offset: usize) -> u32 {
     // Safety: aligned 32-bit register of the distributor page mapped Device by the MMU module.
     unsafe { read_volatile((GICD_BASE + offset) as *const u32) }
 }
+// HVF's userspace GIC needs a valid syndrome for every MMIO access.
+// Keep these stores scalar: LLVM may otherwise use a post-indexed STR in init_core.
+#[cfg_attr(feature = "desktop-hvf", inline(never))]
 fn distributor_write(offset: usize, value: u32) {
     // Safety: see `distributor_read`; single CPU, interrupts masked while configuring.
     unsafe { write_volatile((GICD_BASE + offset) as *mut u32, value) };

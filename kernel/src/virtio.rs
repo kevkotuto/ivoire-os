@@ -16,6 +16,8 @@ pub const DEVICE_ENTROPY: u32 = 4;
 pub const DEVICE_GPU: u32 = 16;
 #[cfg(feature = "server")]
 pub const DEVICE_INPUT: u32 = 18;
+#[cfg(feature = "server")]
+pub const DEVICE_SOUND: u32 = 25;
 /// Split-ring available flag, with VIRTIO_F_EVENT_IDX unnegotiated.
 pub const AVAIL_NO_INTERRUPT: u16 = 1;
 
@@ -60,11 +62,13 @@ impl GuestMem for Dma {
     }
 }
 
+#[cfg_attr(feature = "desktop-hvf", inline(never))]
 pub fn reg_read(base: u64, offset: usize) -> u32 {
     // Safety: `base` is a mapped virtio-mmio slot (Device memory); the registers are 32-bit and aligned.
     unsafe { read_volatile((base + offset as u64) as *const u32) }
 }
 
+#[cfg_attr(feature = "desktop-hvf", inline(never))]
 pub fn reg_write(base: u64, offset: usize, value: u32) {
     // Safety: as in `reg_read`.
     unsafe { write_volatile((base + offset as u64) as *mut u32, value) };
@@ -205,6 +209,23 @@ impl Device {
         (min < max).then_some(InputAxisRange { min, max })
     }
 
+    /// Only Type B devices with at least three independently tracked contacts.
+    #[cfg(feature = "desktop-session")]
+    pub fn input_touch_axes(&self) -> Option<(usize, [(i32, i32); 2])> {
+        const EV_ABS: u8 = 3;
+        if !self.input_has_event_bits(EV_ABS, [0x2f, 0x39])
+            || !self.input_has_event_bits(EV_ABS, [0x35, 0x36]) {
+            return None;
+        }
+        let slots = self.input_axis(0x2f)?;
+        if slots.min != 0 || !(2..32).contains(&slots.max) {
+            return None;
+        }
+        let x = self.input_axis(0x35)?;
+        let y = self.input_axis(0x36)?;
+        Some((slots.max as usize, [(x.min, x.max), (y.min, y.max)]))
+    }
+
     /// Read both absolute pointer axes before the driver starts the queues.
     pub fn input_abs_axes(&self) -> Option<InputAbsAxes> {
         const EV_ABS: u8 = 3;
@@ -222,6 +243,16 @@ impl Device {
         if self.id != DEVICE_INPUT || reg_read(self.base, mmio::STATUS) != 0 {
             return 0;
         }
+        // Keep indexed MMIO loads free of address writeback for HVF's fault decoder.
+        #[cfg(feature = "desktop-hvf")]
+        #[inline(never)]
+        unsafe fn config_byte(address: *const u8) -> u8 {
+            // Safety: the caller validates the byte offset in the config window.
+            unsafe { read_volatile(address) }
+        }
+        #[cfg(not(feature = "desktop-hvf"))]
+        use core::ptr::read_volatile as config_byte;
+
         const CONFIG_GENERATION: usize = 0x0fc;
         let config = (self.base + mmio::CONFIG as u64) as *mut u8;
         // Safety: the validated, modern input slot has its 136-byte configuration inside the
@@ -236,7 +267,7 @@ impl Device {
             let mut copied = 0;
             if let Some(bytes) = out.get_mut(..size) {
                 for (index, byte) in bytes.iter_mut().enumerate() {
-                    *byte = read_volatile(config.add(8 + index));
+                    *byte = config_byte(config.add(8 + index));
                 }
                 if generation == reg_read(self.base, CONFIG_GENERATION) {
                     copied = size;

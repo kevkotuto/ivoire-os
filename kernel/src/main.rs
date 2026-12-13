@@ -17,6 +17,8 @@ mod input_console;
 mod ramfb;
 #[cfg(feature="desktop")]
 mod virtio_gpu;
+#[cfg(feature = "desktop-session")]
+mod virtio_sound;
 #[cfg(feature = "desktop")]
 mod desktop_view;
 #[cfg(feature = "desktop-session")]

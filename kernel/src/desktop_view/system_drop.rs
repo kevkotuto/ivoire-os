@@ -29,8 +29,8 @@ impl Motion {
     }
     pub(crate) fn sample(&mut self, x: i32, y: i32, enabled: bool) {
         let (x, y) = (
-            x - (super::WIDTH - 800) as i32,
-            y - (super::HEIGHT - 480) as i32,
+            x - (super::ui_width() - 800) as i32,
+            y - (super::ui_height() - 480) as i32,
         );
         let now = crate::sched::now_ticks();
         let dt = now.saturating_sub(self.tick).min(u64::from(DURATION)) as u8;
@@ -53,8 +53,8 @@ impl Motion {
     }
     pub(crate) fn hit(&self, x: i32, y: i32) -> bool {
         let (x, y) = (
-            x - (super::WIDTH - 800) as i32,
-            y - (super::HEIGHT - 480) as i32,
+            x - (super::ui_width() - 800) as i32,
+            y - (super::ui_height() - 480) as i32,
         );
         let (center, radius) = bubble(self.phase);
         let hit = radius + 2;
@@ -83,7 +83,7 @@ impl Stamp {
         self.phase != self.drawn
     }
     pub(super) fn restore(&self, c: &Canvas) {
-        let c = c.translated(super::WIDTH - 800, super::HEIGHT - 480);
+        let c = c.translated(super::ui_width() - 800, super::ui_height() - 480);
         if self.drawn == 0 || self.pixels.is_empty() {
             return;
         }
@@ -104,7 +104,7 @@ impl Stamp {
     }
     pub(super) fn paint(&mut self, c: &Canvas) {
         self.restore(c);
-        let c = c.translated(super::WIDTH - 800, super::HEIGHT - 480);
+        let c = c.translated(super::ui_width() - 800, super::ui_height() - 480);
         self.drawn = self.phase;
         if self.phase == 0 || !self.visible {
             return;
@@ -121,7 +121,7 @@ impl Stamp {
         let p = usize::from(self.phase);
         let n = usize::from(DURATION);
         let (cx, radius) = bubble(self.phase);
-        let glass = 0xeeeafa;
+        let glass = 0xe1f3fe;
         if self.phase < BREAK && cx < 673 {
             let span = 673 - cx;
             for x in cx..673 {

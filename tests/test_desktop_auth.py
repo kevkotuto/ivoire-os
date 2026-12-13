@@ -22,7 +22,7 @@ SECTOR = 512
 USERNAME = "ivoire"
 PASSWORD = "ivoirebionni"
 ACCOUNT = b"desktop.account"
-PAPER = bytes.fromhex("f4f9ff")
+PAPER = bytes.fromhex("fbfaf7")
 OPEN = b"DESKTOP_SESSION_OPEN"
 
 
@@ -83,13 +83,16 @@ def wait_for(serial, expected, guest):
     raise AssertionError(f"Missing {expected!r} in guest UART ({output!r})")
 
 
-def enroll(stream):
-    for field in (USERNAME, PASSWORD, PASSWORD):
+def enroll(stream, username=USERNAME, password=PASSWORD):
+    # The first key dismisses the handwriting and advances the language page.
+    key(stream, "ret")
+    time.sleep(1.25)
+    for field in ("", username, password, password, "", "", ""):
         for char in field:
             key(stream, char)
-            time.sleep(0.015)
+            time.sleep(0.055)
         key(stream, "ret")
-        time.sleep(0.025)
+        time.sleep(0.55)
 
 
 def data_disk(config):

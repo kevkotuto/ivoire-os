@@ -573,7 +573,7 @@ impl Canvas {
         self.dock_shape(
             r,
             8,
-            if focus { 0xe3def3 } else { 0xf0edf5 },
+            if focus { 0xe3def3 } else { 0xf0f8fc },
             if focus { 0xa59bc7 } else { 0xe3dfeb },
         );
         self.text(
@@ -891,7 +891,7 @@ impl Canvas {
             for (i, (title, value)) in status.iter().enumerate() {
                 if topic == Ip6 {
                     let r = self.network_rect(row(i));
-                    self.dock_shape(r, 7, 0xf0edf5, 0xe3dfeb);
+                    self.dock_shape(r, 7, 0xf0f8fc, 0xe3dfeb);
                     self.label(r.x + 9, r.y + 14, title, Font::Caption, MUTED);
                     self.text(
                         r.x + 9,

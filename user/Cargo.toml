@@ -10,6 +10,7 @@ name = "libivoire"
 path = "src/lib.rs"
 
 [features]
+desktop-web = []
 lab-shell-insecure = []
 test-rng = []
 ssh-admin = ["dep:sunset", "dep:getrandom", "dep:zeroize"]
@@ -33,6 +34,10 @@ required-features = ["lab-shell-insecure"]
 [[bin]]
 name = "rng_probe"
 required-features = ["test-rng"]
+
+[[bin]]
+name = "ivweb"
+required-features = ["desktop-web"]
 
 [dependencies]
 nanojson = { version = "=0.6.0", default-features = false }

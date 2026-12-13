@@ -1,6 +1,6 @@
 //! A region capture freezes the clean scanout. Only the previous sight and
 //! four narrow border strips are restored as the pointer moves.
-use super::{Canvas, Font, HEIGHT, Rect, View, WIDTH};
+use super::{Canvas, Font, Rect, View};
 use alloc::{format, vec::Vec};
 
 type Point = (usize, usize);
@@ -33,12 +33,12 @@ fn strips(r: Rect) -> [Rect; 4] {
 
 fn label_origin((x, y): Point) -> Point {
     (
-        if x + 52 < WIDTH {
+        if x + 52 < super::ui_width() {
             x + 9
         } else {
             x.saturating_sub(49)
         },
-        if y + 36 < HEIGHT {
+        if y + 36 < super::ui_height() {
             y + 4
         } else {
             y.saturating_sub(33)
@@ -48,9 +48,10 @@ fn label_origin((x, y): Point) -> Point {
 
 impl Selection {
     pub(crate) fn begin(view: &mut View) -> Option<Self> {
+        view.finish_transition();
         let c = Canvas::current()?;
-        let width = WIDTH * c.scale;
-        let height = HEIGHT * c.scale;
+        let width = super::ui_width() * c.scale;
+        let height = super::ui_height() * c.scale;
         let mut frame = Vec::new();
         frame.try_reserve_exact(width * height).ok()?;
         if let Some(cursor) = view.pointer.take() {
@@ -74,9 +75,9 @@ impl Selection {
     }
 
     fn restore(&self, c: &Canvas, r: Rect) {
-        let width = WIDTH * self.scale;
-        for y in r.y * self.scale..(r.y + r.h).min(HEIGHT) * self.scale {
-            for x in r.x * self.scale..(r.x + r.w).min(WIDTH) * self.scale {
+        let width = super::ui_width() * self.scale;
+        for y in r.y * self.scale..(r.y + r.h).min(super::ui_height()) * self.scale {
+            for x in r.x * self.scale..(r.x + r.w).min(super::ui_width()) * self.scale {
                 c.set(x, y, self.frame[y * width + x]);
             }
         }
@@ -122,7 +123,7 @@ impl Selection {
         for dy in -12 * s..=12 * s {
             for dx in -12 * s..=12 * s {
                 let (px, py) = (cx + dx, cy + dy);
-                if px < 0 || py < 0 || px >= WIDTH as i32 * s || py >= HEIGHT as i32 * s {
+                if px < 0 || py < 0 || px >= super::ui_width() as i32 * s || py >= super::ui_height() as i32 * s {
                     continue;
                 }
                 let dist = dx * dx + dy * dy;
@@ -151,8 +152,8 @@ impl Selection {
             let anchor = self.start.unwrap_or(point);
             let left = x.min(old.0).min(anchor.0).saturating_sub(52);
             let top = y.min(old.1).min(anchor.1).saturating_sub(38);
-            let right = (x.max(old.0).max(anchor.0) + 54).min(WIDTH);
-            let bottom = (y.max(old.1).max(anchor.1) + 40).min(HEIGHT);
+            let right = (x.max(old.0).max(anchor.0) + 54).min(super::ui_width());
+            let bottom = (y.max(old.1).max(anchor.1) + 40).min(super::ui_height());
             let s = self.scale;
             crate::virtio_gpu::cursor_damage(
                 (left * s) as u16,
@@ -176,7 +177,7 @@ impl Selection {
             r.y * self.scale,
             r.w * self.scale,
             r.h * self.scale,
-            WIDTH * self.scale,
+            super::ui_width() * self.scale,
             &self.frame,
         ))
     }

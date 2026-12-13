@@ -1128,6 +1128,19 @@ fn sys_kill(raw_handle: u64) -> u64 {
         Some(Err(errno)) => return err(errno),
         None => return err(sysabi::EBADF),
     };
+    request_stop(target)
+}
+
+// The caller owns an unjoined child thread. Its slot cannot be reused until
+// join or detach. Never take a numeric process ID from the terminal user.
+#[cfg(feature="desktop-session")]
+pub(crate) fn interrupt_child(tid: Tid) {
+    if let Some(id) = with_procs(|p| p[tid as usize].as_ref().map(|child| child.id)) {
+        request_stop(id);
+    }
+}
+
+fn request_stop(target: ProcId) -> u64 {
     match with_ptable(|table| table.request_kill(target).map(|outcome| (outcome, table.parked_on(target), table.parked_io(target)))) {
         Some((Kill::Requested, parked_on, parked_io)) => {
             if let Some(parked_on) = parked_on {

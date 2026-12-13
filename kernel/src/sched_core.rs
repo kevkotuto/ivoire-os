@@ -1,5 +1,6 @@
 //! Scheduler state machine: threads in a fixed table, one FIFO ready queue shared by every core, a sorted sleep list, wait
-//! queues, one idle thread per core.
+//! queues, one idle thread per core. The desktop can grant an input sleeper
+//! one early dispatch between ordinary dispatches on its pinned core.
 //!
 //! Pure and allocation-free: threads are indices (`Tid`) and every list is intrusive through the table, so the
 //! scheduler (which runs inside exception handlers) never allocates or frees. The glue (`sched.rs`) owns the
@@ -40,6 +41,10 @@ pub enum Kind {
 }
 
 /// FIFO of blocked threads (head, tail), linked through `Slot::next`.
+#[cfg(any(test,feature="desktop-session"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Service { Input, Network }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WaitQueue {
     head: Tid,
@@ -57,6 +62,10 @@ impl WaitQueue {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Slot {
+    #[cfg(any(test,feature="desktop-session"))]
+    service: Option<Service>,
+    #[cfg(any(test,feature="desktop-session"))]
+    wakes: u32,
     state: State,
     next: Tid,
     wake_at: u64,
@@ -75,7 +84,12 @@ struct Slot {
 }
 
 const EMPTY: Slot =
-    Slot { state: State::Free, next: NONE, wake_at: 0, exit_code: 0, joiners: WaitQueue::new(), detached: false, pinned: ANY_CORE, user: false, depth: 0 };
+    Slot {
+        #[cfg(any(test,feature="desktop-session"))]
+        service: None,
+        #[cfg(any(test,feature="desktop-session"))]
+        wakes: 0,
+        state: State::Free, next: NONE, wake_at: 0, exit_code: 0, joiners: WaitQueue::new(), detached: false, pinned: ANY_CORE, user: false, depth: 0 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Join {
@@ -91,6 +105,8 @@ pub enum Join {
 /// `N` thread slots, `C` cores.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Core<const N: usize, const C: usize> {
+    #[cfg(any(test,feature="desktop-session"))]
+    input_credit: bool,
     slots: [Slot; N],
     ready: WaitQueue,
     sleepers: Tid,
@@ -109,7 +125,10 @@ impl<const N: usize, const C: usize> Core<N, C> {
             slots[idle].pinned = c as u8;
             c += 1;
         }
-        Core { slots, ready: WaitQueue::new(), sleepers: NONE, current: [NONE; C] }
+        Core {
+            #[cfg(any(test,feature="desktop-session"))]
+            input_credit: true,
+            slots, ready: WaitQueue::new(), sleepers: NONE, current: [NONE; C] }
     }
 
     pub const fn idle_of(c: usize) -> Tid {
@@ -196,7 +215,38 @@ impl<const N: usize, const C: usize> Core<N, C> {
         Some(tid)
     }
 
+    #[cfg(any(test,feature="desktop-session"))]
+    pub fn register_service(&mut self,service:Service) -> bool {
+        let tid = self.current[0];
+        if tid==NONE || Self::is_idle(tid) || self.is_user(tid) || self.slots[tid as usize].pinned!=0 {
+            return false;
+        }
+        self.slots[tid as usize].service=Some(service);
+        true
+    }
+
+    #[cfg(any(test,feature="desktop-session"))]
+    pub fn service(&self,tid:Tid)->Option<(Service,u32)>{
+        let s=self.slots.get(tid as usize)?;
+        Some((s.service?,s.wakes))
+    }
+
     fn make_ready(&mut self, tid: Tid) {
+        #[cfg(any(test,feature="desktop-session"))]
+        {
+            let slot=&mut self.slots[tid as usize];
+            if slot.state==State::Sleeping && slot.service.is_some() {
+                slot.wakes=slot.wakes.wrapping_add(1);
+                // Never promote a yield, duplicate IRQ or ordinary time slice.
+                if slot.service==Some(Service::Input) && self.input_credit && !self.ready.is_empty() {
+                    slot.state=State::Ready;
+                    slot.next=self.ready.head;
+                    self.ready.head=tid;
+                    self.input_credit=false;
+                    return;
+                }
+            }
+        }
         self.slots[tid as usize].state = State::Ready;
         let mut ready = self.ready;
         self.push(&mut ready, tid);
@@ -275,6 +325,10 @@ impl<const N: usize, const C: usize> Core<N, C> {
     /// Choose and install the next thread of core `c`: the first ready thread it may run, else its own idle thread.
     fn schedule_next(&mut self, c: usize) -> Tid {
         let next = self.take_ready(c).unwrap_or(Self::idle_of(c));
+        #[cfg(any(test,feature="desktop-session"))]
+        if c==0 && !Self::is_idle(next) && self.slots[next as usize].service!=Some(Service::Input) {
+            self.input_credit=true;
+        }
         self.slots[next as usize].state = State::Running;
         self.current[c] = next;
         next
@@ -600,6 +654,29 @@ impl<const N: usize, const C: usize> Core<N, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_wakeup_precedes_backlog_without_starving_normal_work() {
+        let mut core:Core<8,1>=Core::new();
+        let boot=core.adopt_current(0).unwrap();
+        let input=core.spawn(Kind::Kernel).unwrap();
+        let a=core.spawn(Kind::User).unwrap();
+        let b=core.spawn(Kind::User).unwrap();
+        assert_eq!(core.yield_now(0),(boot,input));
+        assert!(core.register_service(Service::Input));
+        assert_eq!(core.sleep_current(0,9),Some((input,a)));
+        assert!(!core.register_service(Service::Input));
+        assert_eq!(core.wake_sleeper_from_irq(0,input),None);
+        assert!(!core.wake_sleeper(input));
+        assert_eq!(core.yield_now(0),(a,input));
+        assert_eq!(core.sleep_current(0,10),Some((input,b)));
+        assert!(core.tick(0,10));
+        assert_eq!(core.yield_now(0),(b,input));
+        assert_eq!(core.yield_now(0),(input,boot));
+        assert_eq!(core.yield_now(0),(boot,a));
+        assert_eq!(core.service(input),Some((Service::Input,2)));
+        core.check_invariants(&[]).unwrap();
+    }
 
     #[test]
     fn round_robin_order_idle_and_alone() {

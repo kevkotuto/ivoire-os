@@ -152,6 +152,7 @@ def assemble(profile, image, firmware_dir):
     files["config.txt"] = (BOOT_CONFIG + display).encode()
     if profile == "bureau":
         files["Inter-OFL.txt"] = (ROOT / "kernel/assets/desktop-font/OFL.txt").read_bytes()
+        files["Ubuntu-LICENCE.txt"] = (ROOT / "kernel/assets/desktop-font/LICENCE.txt").read_bytes()
     files["kernel8.img"] = kernel
     files["SHA256SUMS"] = "".join(f"{sha256(data)}  {name}\n" for name, data in sorted(files.items())).encode()
     output = BUILD / profile / "boot-pi4"

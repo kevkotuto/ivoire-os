@@ -110,6 +110,8 @@ def build(profile, scenario, tools, extra=()):
         command += ["--no-default-features", "--features", ",".join(features)]
     from .build_user import USER_BUILD_FEATURES, build as build_user, profile_suffix
     user_features = USER_BUILD_FEATURES.intersection(features)
+    if "desktop-session" in features:
+        user_features.add("desktop-web")
     suffix = profile_suffix(user_features)
     cargo_dir = ROOT / "build" / f"cargo{suffix}"
     environment = os.environ.copy()
@@ -117,6 +119,7 @@ def build(profile, scenario, tools, extra=()):
     # the page-protected boot window. Other profiles retain their tuning.
     if profile == "release" and "desktop-session" in features:
         environment["CARGO_PROFILE_RELEASE_OPT_LEVEL"] = "s"
+        environment["CARGO_PROFILE_RELEASE_LTO"] = "fat"
     environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     environment["CARGO_TARGET_DIR"] = str(cargo_dir)
     environment["CARGO_INCREMENTAL"] = "0"  # the incremental cache grew to 2 GB and a full disk breaks every build
@@ -132,6 +135,9 @@ def build(profile, scenario, tools, extra=()):
     with (cargo_dir / ".ivoire-build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         build_user(user_dir, tools, features=user_features)
+        if "desktop-web" in user_features:
+            from .ivjs.build import build as build_js
+            environment["IVOIRE_JS_ELF"] = str(build_js())
         result = subprocess.run(command, cwd=ROOT, env=environment, text=True, capture_output=True)
         (directory / "build.log").write_text(result.stdout + result.stderr)
         if result.returncode:

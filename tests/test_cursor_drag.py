@@ -43,19 +43,24 @@ class CursorDuringDrag(unittest.TestCase):
                 base=physical_word(q,symbol,"g")
                 x1,x2,y=600,710,204
                 move(x1,y)
-                time.sleep(.4)
-                img=capture(q,folder/"screen.ppm")
-                self.assertEqual(img[1],2400)
-                ink=bytes.fromhex("666970")
+                ink = bytes.fromhex("666970")
+                deadline = time.monotonic() + 5
+                while True:
+                    img = capture(q, folder / "screen.ppm")
+                    self.assertEqual(img[1], 2400)
+                    if ink in region(img, x1 + 5, y + 5, 1, 1):
+                        break
+                    self.assertLess(time.monotonic(), deadline, "Arrow not presented over title bar")
+                    time.sleep(.04)
                 # The new 20% larger arrow extends beyond the old 18 logical pixels.
                 self.assertIn(ink,region(img,x1+5,y+17,4,2))
                 self.assertIn(ink,region(img,x1+16,y+8,2,2))
-                def sampled():
+                def sampled(color):
                     if graphics == "virtio-gpu":
                         # The VirtIO resource has separate backing and scanout.
                         # Read the presented image, rather than its guest memory.
                         pixels,width=capture(q,folder/"cursor.ppm")
-                        return tuple(pixels[i:i+3] == ink for i in
+                        return tuple(pixels[i:i+3] == color for i in
                                      (3*((2*y+10)*width+2*x+10) for x in (x1,x2)))
                     # Read both candidate locations in one QMP call. The VM may still
                     # be drawing, and the cursor can legitimately be at either endpoint.
@@ -65,28 +70,41 @@ class CursorDuringDrag(unittest.TestCase):
                     path=folder/"scan.bin"
                     command(q,"pmemsave",val=pos,size=(end-start)*4,filename=str(path))
                     row=path.read_bytes()
-                    return tuple(int.from_bytes(row[i:i+4],"little")==0x666970 for i in (0,len(row)-4))
-                self.assertEqual(sampled(),(True,False))
-                move(x1,y,True)
+                    return tuple(int.from_bytes(row[i:i+4],"little")==int.from_bytes(color, "big") for i in (0,len(row)-4))
+                # At offset (5,5), the arrow has graphite ink and the closed
+                # hand has a white palm. The title bar underneath is blue.
+                palm = b"\xff" * 3
+                self.assertEqual(sampled(ink), (True, False))
+                self.assertEqual(sampled(palm), (False, False))
+                move(x1, y, True)
+                deadline = time.monotonic() + 3
+                while sampled(palm) != (True, False):
+                    self.assertLess(time.monotonic(), deadline, "Missing grab cursor on press")
                 samples=0
                 for i in range(14):
                     x=x2 if i%2==0 else x1
                     move(x,y)
                     deadline=time.monotonic()+2
                     while True:
-                        visible=sampled()
+                        visible=sampled(palm)
                         self.assertTrue(any(visible), f"Cursor absent on scanout during drag {i}")
                         samples+=1
                         if visible[x==x2]: break
                         self.assertLess(time.monotonic(),deadline,"Drag frame never reached scanout")
                 self.assertGreaterEqual(samples,14)
                 # Burst reports without waiting for each individual frame.
-                for x in [x2,x1]*12+[x2]:
-                    move(x,y)
-                move(x2,y,False)
-                deadline=time.monotonic()+2
-                while sampled()!=(False,True):
-                    self.assertLess(time.monotonic(),deadline,"Final pointer lost after input burst")
+                # Each report occupies three descriptors (X, Y and SYN).
+                # Keep the burst within the 64-entry virtio input ring, then
+                # verify the pressed and released states independently.
+                for x in [x2, x1] * 9 + [x2]:
+                    move(x, y)
+                deadline = time.monotonic() + 3
+                while sampled(palm) != (False, True):
+                    self.assertLess(time.monotonic(), deadline, "Final drag frame lost after burst")
+                move(x2, y, False)
+                deadline = time.monotonic() + 3
+                while sampled(ink) != (False, True):
+                    self.assertLess(time.monotonic(), deadline, "Arrow not restored after release")
                 end=capture(q,folder/"screen.ppm")
                 # Moving the terminal exposes the wallpaper near its old left edge.
                 self.assertNotEqual(region(img,400,270,10,24),region(end,400,270,10,24))

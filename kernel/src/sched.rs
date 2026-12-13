@@ -583,3 +583,29 @@ impl KSemaphore {
         arch::irq_restore(saved);
     }
 }
+
+#[cfg(feature="desktop-session")]
+pub(crate) fn exited(tid: Tid) -> bool {
+    with(|core, _, _| core.exit_code(tid).is_some())
+}
+
+#[cfg(feature="desktop-session")]
+pub(crate) fn register_service(service: crate::sched_core::Service) {
+    with(|core,_,_| { core.register_service(service); });
+}
+
+#[cfg(feature="desktop-session")]
+pub(crate) fn service_snapshot() -> [Option<(crate::sched_core::Service,u32,u8)>;MAX_THREADS] {
+    use crate::sched_core::State;
+    with(|core,_,_|core::array::from_fn(|i|{
+        let (role,wakes)=core.service(i as Tid)?;
+        let state=match core.state(i as Tid) {
+            State::Ready=>crate::sysabi::TASK_READY,
+            State::Running=>crate::sysabi::TASK_RUNNING,
+            State::Blocked=>crate::sysabi::TASK_BLOCKED,
+            State::Sleeping=>crate::sysabi::TASK_SLEEPING,
+            _=>return None,
+        };
+        Some((role,wakes,state))
+    }))
+}

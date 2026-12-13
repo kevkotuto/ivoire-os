@@ -1,6 +1,9 @@
 //! Logical desktop geometry is independent of the native scanout density.
 use core::ptr::{read_volatile, write_volatile};
 
+#[cfg(feature="desktop-session")]
+#[path="desktop_html.rs"]
+pub(crate) mod html;
 #[path = "desktop_cursor.rs"]
 mod cursor;
 #[cfg(feature="desktop-session")]
@@ -11,6 +14,8 @@ use cursor::Shape;
 pub(crate) mod auth;
 #[path = "desktop_view/shell.rs"]
 mod shell;
+#[cfg(feature="desktop")]
+pub(crate) use shell::{mix_pixels,sample_axis};
 #[cfg(feature="desktop-session")]
 #[path="desktop_view/windows.rs"]
 pub(crate) mod windows;
@@ -43,14 +48,31 @@ pub(crate) mod performance;
 
 pub(crate) const WIDTH: usize = if cfg!(feature="desktop-3x"){1200}else{800};
 pub(crate) const HEIGHT: usize = if cfg!(feature="desktop-3x"){720}else{480};
-const INK: u32 = 0x153254;
-const MUTED: u32 = 0x405c79;
-const PAPER: u32 = 0xf4f9ff;
-const SIDEBAR: u32 = 0xe6f1fd;
-const DIVIDER: u32 = 0xcee0ef;
-const BUTTON: u32 = 0xe3effe;
-const BUTTON_EDGE: u32 = 0xacc9e7;
-const BLUE: u32 = 0x205da0;
+#[cfg(feature="desktop-session")]
+pub(crate) mod display;
+#[cfg(feature="desktop-session")]
+pub(crate) mod media;
+#[cfg(feature="desktop-session")]
+mod avatars;
+#[cfg(feature="desktop-session")]
+mod greeting;
+#[cfg(feature="desktop-session")]
+mod motion;
+pub(crate) fn ui_width() -> usize {
+    #[cfg(feature="desktop-session")]
+    { display::workspace() }
+    #[cfg(not(feature="desktop-session"))]
+    { WIDTH }
+}
+pub(crate) fn ui_height() -> usize { ui_width()*3/5 }
+const INK: u32 = 0x232522;
+const MUTED: u32 = 0x60655f;
+const PAPER: u32 = 0xfbfaf7;
+const SIDEBAR: u32 = 0xefefec;
+const DIVIDER: u32 = 0xdedfd9;
+const BUTTON: u32 = 0xdceddf;
+const BUTTON_EDGE: u32 = 0xc7decc;
+const BLUE: u32 = 0x355f49;
 const WHITE: u32 = 0xffffff;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,8 +117,15 @@ const BUTTON_LABEL_RIGHT: usize = 22;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Arrange, Zoom, Help, ClearTerminal, Complete, Recall,
+    Sona,
+    DockPair,
+    DockHide(Page),
+    DockClose(Page),
     SearchScope(usize),
     FilePlace(usize),
+    FileList(bool),
+    ParentFolder,
     TaskProcesses,
     TaskPerformance,
     TaskMetric(usize),
@@ -151,8 +180,8 @@ impl Placement {
     fn at(pointer: (i32, i32), shape: Shape) -> Self {
         Self {
             point: (
-                pointer.0.clamp(0, WIDTH as i32 - 1) as usize,
-                pointer.1.clamp(0, HEIGHT as i32 - 1) as usize,
+                pointer.0.clamp(0, ui_width() as i32 - 1) as usize,
+                pointer.1.clamp(0, ui_height() as i32 - 1) as usize,
             ),
             shape,
         }
@@ -160,19 +189,19 @@ impl Placement {
 
     fn bounds(self, scale: usize) -> RasterPlacement {
         let extent = self.shape.extent();
-        let flip_x = self.shape == Shape::Arrow && self.point.0 + extent > WIDTH;
-        let flip_y = self.shape == Shape::Arrow && self.point.1 + extent > HEIGHT;
-        let origin = |pos, flip, limit| {
+        let flip_x = self.shape.directional() && self.point.0 + extent > ui_width();
+        let flip_y = self.shape.directional() && self.point.1 + extent > ui_height();
+        let origin = |pos, flip, limit, vertical| {
             let offset = if flip {
                 1 - extent as i32
             } else {
-                self.shape.offset()
+                if vertical && self.shape==Shape::Hand {0} else {self.shape.offset()}
             };
             (pos as i32 + offset).clamp(0, (limit - extent) as i32) * scale as i32
         };
         RasterPlacement {
-            left: origin(self.point.0, flip_x, WIDTH),
-            top: origin(self.point.1, flip_y, HEIGHT),
+            left: origin(self.point.0, flip_x, ui_width(),false),
+            top: origin(self.point.1, flip_y, ui_height(),true),
             extent: extent * scale,
             flip_x,
             flip_y,
@@ -219,7 +248,7 @@ impl RasterPlacement {
                 } else {
                     row
                 };
-                (x < WIDTH * scale && y < HEIGHT * scale).then_some((
+                (x < ui_width() * scale && y < ui_height() * scale).then_some((
                     row * self.extent + col,
                     x,
                     y,
@@ -255,7 +284,7 @@ impl CursorBacking {
         #[cfg(feature="desktop")]
         {
             let b=placement.bounds(canvas.scale);
-            crate::ramfb::pointer_footprint(b.left as u16,b.top as u16,b.extent as u16);
+            crate::virtio_gpu::pointer_footprint(b.left as u16,b.top as u16,b.extent as u16);
         }
         self.painted.fill(0);
         for (index, x, y, column, row) in placement.bounds(canvas.scale).pixels(canvas.scale) {
@@ -272,8 +301,7 @@ impl CursorBacking {
         self.painted[index / 64] & (1 << (index % 64)) != 0
     }
 
-    // A scanout can read ramfb while the CPU is painting. Publish the new sprite
-    // before restoring the old footprint. Overlapping pixels share their saved background.
+    // Desktop scanout is staged. Reuse the backing in place on the guarded input stack.
     #[inline(never)]
     fn move_to(&mut self, canvas: &Canvas, old: Placement, new: Placement) {
         let old_bounds = old.bounds(canvas.scale);
@@ -286,27 +314,41 @@ impl CursorBacking {
             let top = old_bounds.top.min(new_bounds.top) as u16;
             let width = (old_bounds.left as u16 + old_bounds.extent as u16).max(new_bounds.left as u16 + new_bounds.extent as u16) - left;
             let height = (old_bounds.top as u16 + old_bounds.extent as u16).max(new_bounds.top as u16 + new_bounds.extent as u16) - top;
-            crate::virtio_gpu::cursor_damage(left,top,width,height);
-        }
-        let mut next = Self::EMPTY;
-        if old_bounds.left.abs_diff(new_bounds.left) >= old_bounds.extent.max(new_bounds.extent) as u32
-            || old_bounds.top.abs_diff(new_bounds.top) >= old_bounds.extent.max(new_bounds.extent) as u32
-        {
-            next.draw(canvas, new, |x, y| canvas.get(x, y));
-            self.restore(canvas, old);
-            *self=next;
-            return;
-        }
-        next.draw(canvas, new, |x, y| match old_bounds.index(x, y) {
-            Some(i) if self.has_pixel(i) => self.pixels[i],
-            _ => canvas.get(x, y),
-        });
-        for (i, x, y, _, _) in old_bounds.pixels(canvas.scale) {
-            if self.has_pixel(i) && !new_bounds.index(x, y).is_some_and(|j| next.has_pixel(j)) {
-                canvas.set(x, y, self.pixels[i]);
+            let square = |b: RasterPlacement| (b.left as u16,b.top as u16,b.extent as u16);
+            // A fast move can be purely horizontal or vertical. Once the
+            // squares separate, transfer the destination before the source.
+            if crate::virtio_gpu::active()
+                && usize::from(width.max(height)) >= old_bounds.extent + new_bounds.extent
+            {
+                crate::virtio_gpu::cursor_pair(square(new_bounds),square(old_bounds));
+            } else {
+                crate::virtio_gpu::cursor_damage(left,top,width,height);
             }
+            self.restore(canvas,old);
+            self.draw(canvas,new,|x,y| canvas.get(x,y));
         }
-        *self=next;
+        #[cfg(not(feature="desktop"))]
+        {
+            let mut next = Self::EMPTY;
+            if old_bounds.left.abs_diff(new_bounds.left) >= old_bounds.extent.max(new_bounds.extent) as u32
+                || old_bounds.top.abs_diff(new_bounds.top) >= old_bounds.extent.max(new_bounds.extent) as u32
+            {
+                next.draw(canvas, new, |x, y| canvas.get(x, y));
+                self.restore(canvas, old);
+                *self=next;
+                return;
+            }
+            next.draw(canvas, new, |x, y| match old_bounds.index(x, y) {
+                Some(i) if self.has_pixel(i) => self.pixels[i],
+                _ => canvas.get(x, y),
+            });
+            for (i, x, y, _, _) in old_bounds.pixels(canvas.scale) {
+                if self.has_pixel(i) && !new_bounds.index(x, y).is_some_and(|j| next.has_pixel(j)) {
+                    canvas.set(x, y, self.pixels[i]);
+                }
+            }
+            *self=next;
+        }
     }
 
 
@@ -345,8 +387,10 @@ impl VisibleText {
 }
 
 pub struct View {
+    space:u8,
     dock_motion: (Option<Page>,usize),
     previous_dock: Option<Page>,
+    reveal:usize,
     dock_next_tick: u64,
     dock_step: usize,
     dock_changed: bool,
@@ -364,11 +408,17 @@ pub struct View {
     #[cfg(feature = "desktop-session")]
     clock_minute: Option<u64>,
     #[cfg(feature="desktop-session")]
+    feed: home::Feed,
+    #[cfg(feature="desktop-session")]
     home_overlay: home::Overlay,
     #[cfg(feature="desktop-session")]
     drop_stamp: system_drop::Stamp,
     #[cfg(feature="desktop-session")]
     home_layout: alloc::string::String,
+    #[cfg(feature="desktop-session")]
+    backdrop: display::Backdrop,
+    #[cfg(feature="desktop-session")]
+    motion: motion::Motion,
     english: bool,
     layout: VisibleText,
     text: VisibleText,
@@ -380,7 +430,8 @@ pub struct View {
 impl View {
     pub const fn new() -> Self {
         Self {
-            dock_motion: (None,0), previous_dock: None, dock_next_tick: 0, dock_step: 0, dock_changed: false,
+            space:0,
+            dock_motion: (None,0), previous_dock: None, reveal:0, dock_next_tick: 0, dock_step: 0, dock_changed: false,
             base: 0,
             scale: 0,
             page: None,
@@ -395,11 +446,17 @@ impl View {
             #[cfg(feature = "desktop-session")]
             clock_minute: None,
             #[cfg(feature="desktop-session")]
+            feed: home::Feed::new(),
+            #[cfg(feature="desktop-session")]
             home_overlay: home::Overlay::None,
             #[cfg(feature="desktop-session")]
             drop_stamp: system_drop::Stamp::new(),
             #[cfg(feature="desktop-session")]
             home_layout: alloc::string::String::new(),
+            #[cfg(feature="desktop-session")]
+            backdrop: display::Backdrop::new(),
+            #[cfg(feature="desktop-session")]
+            motion: motion::Motion::new(),
             english: false,
             layout: VisibleText::EMPTY,
             text: VisibleText::EMPTY,
@@ -410,7 +467,18 @@ impl View {
     }
 
     /// Repaint on the next update after another view owned the framebuffer.
-    #[cfg(feature = "desktop-session")]
+    fn contextual_arrow(&self,x:i32) -> Shape {
+        let Some(old)=self.pointer else {return Shape::Arrow};
+        let dx=x-old.point.0 as i32;
+        // Keep the tip still on small, alternating and stationary reports.
+        let dir=dx.signum() as i8;
+        match old.shape{
+            Shape::Lean(prev) if dx.abs()>2 && dir==prev=>old.shape,
+            Shape::Lean(_) => Shape::Arrow,
+            Shape::Arrow if dx.abs()>=18=>Shape::Lean(dir),
+            _=>Shape::Arrow,
+        }
+    }
     pub fn invalidate(&mut self) {
         self.base = 0;
         self.pointer = None;
@@ -464,7 +532,7 @@ impl View {
         let new_dock = dock.is_some_and(|full| new_language || self.full_bin != full);
         let redraw_pointer = new_language
             || self.pointer != Some(placement)
-            || (new_dock && placement.overlaps(shell::DOCK))
+            || (new_dock && placement.overlaps(shell::dock_rect()))
             || (new_layout && placement.overlaps(settings_rect(LAYOUT_BUTTON)))
             || (new_text && placement.overlaps(settings_rect(FIELD)));
         if !new_layout && !new_text && !new_dock && !redraw_pointer {
@@ -528,49 +596,81 @@ impl View {
 pub(crate) fn boot_splash(stage: u8) {
     let Some(canvas) = Canvas::current() else { return };
     let scale = canvas.scale;
-    let bar = Rect::new(WIDTH / 2 - 56, HEIGHT / 2 + 55, 112, 2);
+    let bar = Rect::new(ui_width() / 2 - 56, ui_height() / 2 + 55, 112, 4);
     if stage == 1 {
-        canvas.fill(Rect::new(0, 0, WIDTH, HEIGHT), 0);
+        canvas.fill(Rect::new(0, 0, ui_width(), ui_height()), 0x0d2848);
         // Alpha coverage rasterized from kernel/assets/brand/ivoire.svg at 2×.
         let mask = include_bytes!("../assets/brand/ivoire-192.a8");
         let side = 96 * scale;
         for y in 0..side {
             for x in 0..side {
                 let a = u32::from(mask[(y * 192 / side) * 192 + x * 192 / side]);
-                canvas.set((WIDTH / 2 - 48) * scale + x, (HEIGHT / 2 - 58) * scale + y,
-                           a * 0x010101);
+                canvas.set((ui_width() / 2 - 48) * scale + x, (ui_height() / 2 - 58) * scale + y,
+                           blend(0x0d2848, WHITE, a));
             }
         }
-        canvas.fill(bar, 0x383838);
+        canvas.fill(bar, 0x294b6a);
     }
-    canvas.fill(Rect::new(bar.x, bar.y, bar.w * usize::from(stage) / 3, bar.h), WHITE);
+    let width = bar.w * usize::from(stage) / 3;
+    canvas.fill(Rect::new(bar.x, bar.y, width, bar.h), 0x61dded);
+    canvas.fill(Rect::new(bar.x + width - 7, bar.y, 7, bar.h), WHITE);
+    if stage > 1 {
+        crate::virtio_gpu::cursor_damage((bar.x*scale) as u16, (bar.y*scale) as u16,
+            (bar.w*scale) as u16, (bar.h*scale) as u16);
+    }
     crate::virtio_gpu::present();
 }
 
 const WINDOW: Rect = Rect::new(70, 62, 660, 356);
-const WINDOW_EDGE: u32 = 0x96b7d9;
-const TITLE_BAR: u32 = 0xedf6ff;
+const WINDOW_EDGE: u32 = 0xd2d4ce;
+const TITLE_BAR: u32 = 0xf4f4f1;
+
+fn wallpaper_ink()->u32{
+    #[cfg(feature="desktop-session")]
+    if display::theme()==0{return INK}
+    WHITE
+}
 
 fn wallpaper_color(x: usize, y: usize) -> u32 {
     wallpaper_sample(x,y,1)
 }
 
-/// Evaluate folds at physical resolution. The two parabolas remain separated
-/// across the whole viewport, including the right edge of a wide display.
+// A continuous field of light along three curved folds. Keep it deterministic
+// so that partially restored regions agree with the cached background.
 fn wallpaper_sample(x:usize,y:usize,scale:usize) -> u32 {
-    // Coordinates in sixteenths of one reference pixel.
-    let u = (x*12800/(WIDTH*scale)) as i32;
-    let v = (y*7680/(HEIGHT*scale)) as i32;
-    let crest = 3460 + u/6 - (u-5600).pow(2)/18000;
-    let valley = 6450 - (u-4400).pow(2)/23000;
-    let feather = (7680/(HEIGHT*scale)).max(1) as i32;
-    let sky = blend(0xece6f7,0x8296cf,(u*174/12800+v/110).min(255) as u32);
-    if v < crest { return sky; }
-    let fold = blend(0xa9b9e5,0x6566a5,((v-crest)*140/(valley-crest).max(1)+u/225).clamp(0,255) as u32);
-    if v < crest+feather {return blend(sky,fold,((v-crest)*255/feather) as u32);}
-    if v < valley {return fold;}
-    let base = blend(0x31264f,0x6c83bf,(u*175/12800+(7680-v).max(0)/64).min(255) as u32);
-    if v < valley+feather {blend(fold,base,((v-valley)*255/feather) as u32)} else {base}
+    #[cfg(feature="desktop-session")]
+    let c=display::COLORS[display::theme()];
+    #[cfg(not(feature="desktop-session"))]
+    let c=[0x102e68,0x239acc,0x42e2ee,0x3049ac,0x78bbff,0x007ea4];
+    let u=(x*1600/(ui_width()*scale)) as i32;
+    let v=(y*960/(ui_height()*scale)) as i32;
+    let shade = |n:i32| {
+        let f=n.clamp(0,255) as u32;
+        f*f*(765-2*f)/65025
+    };
+    #[cfg(feature="desktop-session")]
+    if display::theme()==0{
+        // Soft pearl, mint and peach blooms. Fixed-point shading remains
+        // deterministic when partial damage restores only a small rectangle.
+        let glow=|x:i32,y:i32|shade(255-((u-x).pow(2)+(v-y).pow(2))/3400);
+        let sky=blend(c[0],c[4],shade(u/6));
+        let warm=blend(sky,c[1],glow(1530,880));
+        let mint=blend(warm,c[2],glow(240,950));
+        return blend(mint,c[5],glow(880,340)*2/3)
+    }
+    let base=blend(c[0],c[1],shade(v/4+(u-720).abs()/5));
+    let ribbon=|bg, d:i32, light, dark| {
+        let edge=shade(236-d.abs()*4);
+        let glow=shade(235-d.abs());
+        let under=blend(bg,dark,shade(192-d*2));
+        blend(blend(under,light,glow*2/5),0xcaf8ff,edge*3/5)
+    };
+    let left=300-u+(v-270).pow(2)/790-v/2;
+    let top=(u-1670).pow(2)/1100+(v+66).pow(2)/740-320;
+    let lower=720-(u-420)*3/8+(u-1010).pow(2)/3700-v;
+    let sky=ribbon(base,-left,c[4],c[3]);
+    let water=ribbon(sky,top,c[2],c[5]);
+    ribbon(water,lower,c[2],c[3])
 }
 
 struct Canvas {
@@ -583,8 +683,8 @@ struct Canvas {
 impl Canvas {
     fn current() -> Option<Self> {
         let (pixels, width, height, stride) = crate::ramfb::surface()?;
-        let scale=width/WIDTH;
-        if !matches!(scale,1|2) || width!=WIDTH*scale || height!=HEIGHT*scale || pixels.is_null() || stride<width {return None}
+        let scale=width/ui_width();
+        if !matches!(scale,1|2) || width!=ui_width()*scale || height!=ui_height()*scale || pixels.is_null() || stride<width {return None}
         Some(Self {
             pixels,
             stride,
@@ -611,7 +711,7 @@ impl Canvas {
     }
 
     fn set(&self, x: usize, y: usize, color: u32) {
-        debug_assert!(x < WIDTH * self.scale && y < HEIGHT * self.scale);
+        debug_assert!(x < ui_width() * self.scale && y < ui_height() * self.scale);
         // Safety: RAMFB permanently maps these rows; callers clip to its advertised geometry.
         if let Some(i) = self.index(x,y) {
             unsafe { write_volatile(self.pixels.add(i), color) };
@@ -619,7 +719,7 @@ impl Canvas {
     }
 
     fn get(&self, x: usize, y: usize) -> u32 {
-        debug_assert!(x < WIDTH * self.scale && y < HEIGHT * self.scale);
+        debug_assert!(x < ui_width() * self.scale && y < ui_height() * self.scale);
         // Safety: same mapping as set(); only the desktop task accesses the canvas.
         self.index(x,y).map_or(0, |i| unsafe { read_volatile(self.pixels.add(i)) })
     }
@@ -670,7 +770,7 @@ impl Canvas {
                 for column in 0..glyph.width {
                     let x = (left + column as isize) as usize;
                     let alpha = coverage.pixel();
-                    if y >= HEIGHT * self.scale || x >= right || alpha == 0 {
+                    if y >= ui_height() * self.scale || x >= right || alpha == 0 {
                         continue;
                     }
                     let pixel = if alpha == 255 {
@@ -687,7 +787,7 @@ impl Canvas {
     }
 
     fn label(&self, x: usize, baseline: usize, label: &str, font: Font, color: u32) {
-        self.text(x, baseline, label.chars(), font, WIDTH, color);
+        self.text(x, baseline, label.chars(), font, ui_width(), color);
     }
 
     fn restore_wallpaper(&self, rect: Rect) {
@@ -699,11 +799,16 @@ impl Canvas {
     }
 
     fn wallpaper(&self) {
-        self.restore_wallpaper(Rect::new(0, 0, WIDTH, HEIGHT));
-        self.fill(Rect::new(70, 28, 5, 16), 0xff9a44);
-        self.fill(Rect::new(75, 28, 5, 16), WHITE);
-        self.fill(Rect::new(80, 28, 5, 16), 0x39ba86);
-        self.label(96, 44, "ivOS", Font::Heading, 0x343261);
+        self.restore_wallpaper(Rect::new(0, 0, ui_width(), ui_height()));
+        self.wordmark();
+    }
+
+    fn wordmark(&self) {
+        let base=if ui_width()==800{25}else{70};
+        self.fill(Rect::new(base, 28, 5, 16), 0xff9a44);
+        self.fill(Rect::new(base+5, 28, 5, 16), WHITE);
+        self.fill(Rect::new(base+10, 28, 5, 16), 0x39ba86);
+        self.label(base+26, 44, "ivOS", Font::Heading, wallpaper_ink());
     }
 
     #[cfg(feature = "desktop-session")]
@@ -717,8 +822,8 @@ impl Canvas {
     fn clock(&self, minute: Option<u64>, english: bool) {
         let Some(minute) = minute else { return };
         let (time, date) = crate::desktop_clock::labels(minute, english);
-        self.centered(WIDTH/2, 70, &date, Font::Body, 0x494570);
-        self.centered(WIDTH/2, 138, &time, Font::Clock, 0x3d386d);
+        self.centered(ui_width()/2, 70, &date, Font::Body, wallpaper_ink());
+        self.centered(ui_width()/2, 138, &time, Font::Clock, wallpaper_ink());
     }
 
     fn button(&self, rect: Rect, label: impl Iterator<Item = char>) {
@@ -928,6 +1033,9 @@ enum Font {
 
 impl Font {
     fn atlas(self, scale: usize) -> Atlas {
+        // The ARM desktop boots with a fixed scanout density. Link only its atlas.
+        #[cfg(feature="desktop-session")]
+        let scale = { let _ = scale; if cfg!(any(feature="desktop-hidpi",feature="desktop-3x")) { 2 } else { 1 } };
         Atlas(match (self, scale) {
             #[cfg(feature = "desktop-session")]
             (Self::Clock, 1) => include_bytes!("../assets/desktop-font/clock-1x.bin"),
@@ -1031,7 +1139,7 @@ impl Atlas {
 #[cfg(feature = "desktop-session")]
 pub(crate) fn recovery_screen(menu: bool, line: &str, result: &str) {
     let Some(canvas) = Canvas::current() else { return };
-    canvas.fill(Rect::new(0, 0, WIDTH, HEIGHT), 0x161827);
+    canvas.fill(Rect::new(0, 0, ui_width(), ui_height()), 0x161827);
     let title = if menu { "Démarrage ivOS" } else { "Terminal de réparation ivOS" };
     canvas.label(52, 76, title, Font::Heading, WHITE);
     if menu {

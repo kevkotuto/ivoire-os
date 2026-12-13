@@ -79,7 +79,7 @@ class WideTasks(unittest.TestCase):
                 wait_for(serial,b"DESKTOP_VIEW=tasks",guest)
                 press_shortcut(q,"ctrl","ret")
                 # Boot services plus the 9 EL0 sleepers are real scheduler entries.
-                ink=bytes.fromhex("153254")
+                ink=bytes.fromhex("232522")
                 wait_until(lambda: area(shot(),394,126+27*8,90,23).count(ink)>12,"ninth live process is missing")
                 # The ninth row must also survive the transition from the maximized
                 # native surface to the borderless fullscreen layout.

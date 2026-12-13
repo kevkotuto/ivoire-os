@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="X-DNS-Prefetch-Control" content="off">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-hBo82B5TRiGYVqKhxCtbrMNGiG6eEJbeSdeWwx63Py0='; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Horizon · ivOS</title>
+<style>
+:root{color-scheme:light;--ink:#111820;--muted:#515d6d;--blue:#115dc0;--line:#c8d2df;--paper:#fafbfd;--surface:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.45 "Ubuntu Sans",Ubuntu,"Helvetica Neue",sans-serif;min-height:100svh;display:grid;grid-template-rows:auto 1fr auto}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:none}
+button:hover,a:hover{color:var(--blue)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+header,footer,.row{display:flex;justify-content:space-between;align-items:center;gap:14px}
+header time{margin-left:auto}#theme{padding:4px;font-size:20px;line-height:1}header,footer{padding:26px clamp(22px,4vw,76px);color:var(--muted);font-size:14px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:500;font-size:21px;letter-spacing:-.7px;color:var(--ink)}
+.brand i{width:23px;height:16px;border-radius:3px;background:linear-gradient(90deg,#f08227 33%,white 33% 67%,#079767 67%);outline:1px solid #0001}
+main{width:min(90vw,720px);margin:auto;text-align:center;padding:clamp(12px,4vh,70px) 0 8vh}
+h1{font-size:clamp(48px,7.5vw,82px);font-weight:400;letter-spacing:-.065em;line-height:1.16;margin:9px 0 33px}
+.mark{width:clamp(86px,10vw,124px);display:block;margin:auto}
+.sky{width:100%;height:31vh;position:fixed;bottom:0;left:0;z-index:-1;pointer-events:none}
+#search{display:flex;align-items:center;gap:14px;padding:9px 10px 9px 22px;border-radius:42px;background:var(--surface);border:1px solid var(--line)}
+#search:focus-within{border-color:var(--blue);box-shadow:0 0 0 3px #377ed316}
+#query{width:100%;min-width:0;background:none;border:none;outline:none;padding:9px 0;font-size:17px}
+#query::placeholder{color:var(--muted)}
+#search svg{flex:none}
+.primary{background:var(--blue);color:white;padding:10px 20px;border-radius:24px}
+.primary:hover{background:#174993;color:white}
+#search .primary{width:44px;height:44px;padding:9px;display:grid;place-items:center;flex:none}
+#message{min-height:26px;font-size:14px;color:var(--muted);margin:10px 0 33px}
+#message.error,#error{color:#af3231}
+h2{font-size:17px;font-weight:500;margin:0}
+#add{color:var(--blue);font-size:15px;padding:6px 0 6px 18px}
+#favorites{padding:0;list-style:none;display:flex;flex-wrap:wrap;justify-content:center;gap:14px 6px;margin:17px 0 0}
+li{flex:1 0 106px;max-width:155px;position:relative;min-width:0}
+a{text-decoration:none;color:inherit;display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 4px;border-radius:15px}
+a span{display:grid;place-items:center;margin:0 auto 8px;width:48px;height:48px;border-radius:16px;background:#e2edff;color:#15519a;font-size:22px}
+li:nth-child(3n+2) span{background:#d4f2ed;color:#066763}
+li:nth-child(3n) span{background:#fae8d4;color:#934513}
+li button{position:absolute;top:0;right:calc(50% - 36px);border-radius:50%;background:var(--surface);border:1px solid var(--line);width:24px;height:24px;padding:0;opacity:0}
+li:hover button,li:focus-within button{opacity:1}
+dialog{border:1px solid var(--line);border-radius:24px;background:var(--surface);color:inherit;padding:26px;width:min(90vw,390px)}
+dialog::backdrop{background:#0b1b3444}
+dialog input{width:100%;border-radius:12px;padding:10px 12px;border:1px solid var(--line);background:var(--paper);margin-top:6px}
+dialog label{display:block;margin-top:16px}
+dialog h2{font-size:22px}
+#error{min-height:1.4em;font-size:14px}
+kbd{font-family:inherit;border:1px solid var(--line);border-radius:6px;padding:3px 7px;background:var(--surface)}
+@media(hover:none){li button{opacity:1}}
+@media(prefers-reduced-motion:no-preference){a span{transition:transform .16s ease}a:hover span{transform:translateY(-3px)}}
+@media(max-width:510px){header time{margin-left:auto}#theme{padding:4px;font-size:20px;line-height:1}header,footer{padding:18px;font-size:12px}header{gap:6px}footer span:last-child{display:none}#query{font-size:14px}#search{gap:8px;padding-left:14px}#search>svg{display:none}li{flex-basis:89px}}
+html[data-mode="dark"]{color-scheme:dark;--paper:#0e1825;--surface:#172637;--line:#394b60;--ink:#f1f6fa;--muted:#b4c6d9;--blue:#85c6ff}html[data-mode="dark"] .primary{color:#122030}html[data-mode="dark"] .primary:hover{color:white}html[data-mode="dark"] .sky{opacity:.15}html[data-mode="dark"] :is(#message.error,#error){color:#ff968c}
+</style>
+</head>
+<body>
+<svg class="sky" viewBox="0 0 1400 250" preserveAspectRatio="none" aria-hidden="true">
+<path fill="#e9f4fc" d="M0 28C420 218 725 182 1400 48V250H0Z"/>
+<path fill="#daeff7" d="M0 112C520 0 740 315 1400 77V250H0Z"/>
+<path fill="#cee8f2" d="M0 232C550 100 1040 310 1400 131V250H0Z"/>
+</svg>
+<header><div class="brand"><i></i>ivOS</div><time id="date"></time><button id="theme" aria-label="Mode sombre" aria-pressed="false" title="Changer le thème">☾</button></header>
+<main>
+<svg class="mark" viewBox="0 0 134 76" fill="none" aria-hidden="true">
+<path fill="#f8a044" d="M33 43a34 34 0 0 1 68 0z"/>
+<path stroke="#137ed2" stroke-width="7" stroke-linecap="round" d="M6 50c29-16 75 17 122-3"/>
+<path stroke="#0b9c99" stroke-width="7" stroke-linecap="round" d="M23 62c27-7 53 13 89-1"/>
+</svg>
+<h1>Horizon</h1>
+<form id="search" role="search">
+<svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="m16 16 6 6"/></svg>
+<input id="query" type="text" maxlength="4096" autocomplete="off" autofocus spellcheck="false" aria-label="Rechercher ou ouvrir une adresse HTTPS" placeholder="Rechercher ou saisir une adresse">
+<button class="primary" aria-label="Ouvrir"><svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></button>
+</form>
+<p id="message" role="status">Recherche avec DuckDuckGo</p>
+<div class="row"><h2>Favoris</h2><button id="add">＋ Ajouter</button></div>
+<ul id="favorites"></ul>
+</main>
+<footer><span>Horizon pour ivOS · Sur ce Mac</span><span><kbd>⌘ L</kbd> Barre d’adresse</span></footer>
+<dialog id="dialog" aria-labelledby="title">
+<form id="save">
+<h2 id="title">Ajouter un favori</h2>
+<label>Nom<input id="label" required maxlength="30" autocomplete="off"></label>
+<label>Adresse HTTPS<input id="address" required maxlength="2048" placeholder="https://exemple.ci" autocomplete="off"></label>
+<p role="alert" id="error"></p>
+<div class="row"><button type="button" id="cancel">Annuler</button><button class="primary">Ajouter</button></div>
+</form>
+</dialog>
+<script>
+"use strict";
+function address(text) {
+  if (/\s|\\|[\x00-\x1f\x7f]/u.test(text)) return null;
+  const explicit = /^https:\/\/[^/]/i.test(text);
+  if (!explicit && !/^[^:/?#@]+\.[^:/?#@]+(?:[/?#]|$)/u.test(text)) return null;
+  try {
+    const url = new URL(explicit ? text : "https://" + text);
+    if (url.protocol === "https:" && url.hostname && !url.username && !url.password) return url.href;
+  } catch {}
+  return null;
+}
+function destination(text) {
+  const url = address(text);
+  if (url) return url;
+  if (!text || /^[a-z][a-z0-9+.-]*:/i.test(text) || /^[~./\\]/.test(text) || text.includes("@")) return null;
+  return "https://duckduckgo.com/?q=" + encodeURIComponent(text);
+}
+const el = id => document.getElementById(id);
+const store = "ivos.horizon.favorites.1";
+let links = [["Wikipédia","https://fr.wikipedia.org/"],["OpenStreetMap","https://www.openstreetmap.org/"],["MDN","https://developer.mozilla.org/fr/"],["GitHub","https://github.com/"]];
+try {
+  const saved = JSON.parse(localStorage.getItem(store));
+  if (Array.isArray(saved)) links = saved.slice(0,12).filter(i => Array.isArray(i) && typeof i[0] === "string" && typeof i[1] === "string" && address(i[1]));
+} catch {}
+function render() {
+  el("favorites").replaceChildren();
+  links.forEach(([label, href], index) => {
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.href = address(href);
+    a.title = a.href;
+    const icon = document.createElement("span");
+    icon.setAttribute("aria-hidden","true");
+    icon.textContent = Array.from(label)[0]?.toUpperCase() || "•";
+    a.append(icon,label);
+    const remove = document.createElement("button");
+    remove.textContent = "×";
+    remove.setAttribute("aria-label","Retirer " + label);
+    remove.onclick = () => { links.splice(index,1); commit(); };
+    li.append(a,remove);
+    el("favorites").append(li);
+  });
+  el("add").disabled = links.length >= 12;
+}
+function commit() {
+  render();
+  try { localStorage.setItem(store, JSON.stringify(links)); }
+  catch { el("message").textContent = "Favoris disponibles uniquement dans cet onglet."; }
+}
+el("search").onsubmit = event => {
+  event.preventDefault();
+  const url = destination(el("query").value.trim());
+  if (url) location.assign(url);
+  else {
+    el("message").textContent = "Saisissez une recherche ou une adresse HTTPS sans identifiants.";
+    el("message").className = "error";
+  }
+};
+el("add").onclick = () => { el("error").textContent = ""; el("dialog").showModal(); };
+el("cancel").onclick = () => el("dialog").close();
+el("save").onsubmit = event => {
+  event.preventDefault();
+  const label = el("label").value.trim();
+  const url = address(el("address").value.trim());
+  if (!label || !url) { el("error").textContent = "Vérifiez le nom et l’adresse HTTPS."; return; }
+  if (links.some(pair => pair[1] === url)) { el("error").textContent = "Adresse déjà enregistrée."; return; }
+  links.push([label,url]);
+  commit();
+  el("save").reset();
+  el("dialog").close();
+};
+function theme(dark) {
+  document.documentElement.dataset.mode = dark ? "dark" : "light";
+  el("theme").setAttribute("aria-pressed", String(dark));
+  el("theme").textContent = dark ? "☀" : "☾";
+}
+try { theme(localStorage.getItem("ivos.horizon.mode") === "dark"); } catch {}
+el("theme").onclick = () => {
+  theme(document.documentElement.dataset.mode !== "dark");
+  try { localStorage.setItem("ivos.horizon.mode",document.documentElement.dataset.mode); } catch {}
+};
+const now = new Date();
+el("date").dateTime = now.toISOString();
+el("date").textContent = new Intl.DateTimeFormat("fr-FR",{dateStyle:"full"}).format(now);
+render();
+document.documentElement.dataset.ready = "true";
+</script>
+</body>
+</html>

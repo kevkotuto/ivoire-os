@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' blob: data:; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Sona · Musique ivOS</title>
+<link rel="stylesheet" href="player.css">
+<script defer src="studio.js"></script>
+<script defer src="player.js"></script>
+</head>
+<body>
+<main>
+<aside>
+<header><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M4 21v6M12 13v18M20 5v30M28 9v18M36 13v6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="5"/></svg>sona</header>
+<nav aria-label="Bibliothèque">
+<button data-view="all" aria-pressed="true"><i data-icon="library"></i>Bibliothèque</button>
+<button data-view="liked"><i data-icon="heart"></i>Favoris</button>
+<button data-view="recent"><i data-icon="history"></i>Écoutes récentes</button>
+</nav>
+<h2>Sources</h2>
+<nav aria-label="Sources">
+<button data-view="local"><i data-icon="folder"></i>Mes fichiers</button>
+<button data-view="studio"><i data-icon="wave"></i>Studio ivOS</button>
+</nav>
+<div class="imports">
+<button id="import"><i data-icon="plus"></i>Ajouter des titres</button>
+<button id="folder"><i data-icon="folder"></i>Ouvrir un dossier</button>
+<label title="Conserver une copie des futurs imports dans ce navigateur"><input type="checkbox" id="keep"> Garder une copie locale</label>
+</div>
+<input type="file" id="files" accept="audio/*,.wav,.wave,.mp3,.m4a,.aac,.mp4,.flac,.opus,.ogg,.webm,.aiff,.mov" multiple hidden>
+<input type="file" id="directory" webkitdirectory multiple hidden>
+</aside>
+<section class="stage" aria-label="En lecture">
+<img id="cover" src="pochette.svg" alt="">
+<div class="edition"><span class="mark">ivOS</span><span id="format">Studio</span></div>
+<div class="caption"><div id="artist"></div><h1 id="title">Lagune</h1></div>
+</section>
+<section class="library" aria-label="Titres">
+<label class="search"><i data-icon="search"></i><input type="search" id="search" aria-label="Rechercher dans la bibliothèque" placeholder="Titre, artiste ou album" spellcheck="false"></label>
+<div class="listHeader"><h2 id="viewName">Bibliothèque</h2><small id="count"></small></div>
+<div id="tracks"></div>
+<p id="empty" hidden></p>
+<div id="status" role="status"></div>
+</section>
+</main>
+<footer>
+<div class="now"><img id="small" alt="" src="pochette.svg"><div><strong id="song"></strong><span id="by"></span></div><button id="favorite" title="Ajouter aux favoris" aria-label="Ajouter aux favoris" data-icon="heart"></button></div>
+<div class="controls">
+<button id="prev" aria-label="Titre précédent" title="Titre précédent" data-icon="prev"></button>
+<button id="play" aria-label="Lecture" title="Lecture · Espace" data-icon="play"></button>
+<button id="next" aria-label="Titre suivant" title="Titre suivant" data-icon="next"></button>
+</div>
+<div class="timeline"><time id="elapsed">0:00</time><input type="range" min="0" max="1000" value="0" id="seek" aria-label="Position de lecture"><time id="length">0:00</time></div>
+<div class="sound">
+<button id="shuffle" title="Lecture aléatoire" aria-label="Lecture aléatoire" aria-pressed="false" data-icon="shuffle"></button>
+<button id="repeat" title="Répéter le titre" aria-label="Répéter le titre" aria-pressed="false" data-icon="repeat"></button>
+<button id="mute" title="Couper le son" aria-label="Couper le son" aria-pressed="false" data-icon="sound"></button>
+<input type="range" id="volume" aria-label="Volume" min="0" max="100" value="70">
+</div>
+</footer>
+<div id="drop" hidden>Déposez vos titres ici</div>
+<audio id="audio" preload="metadata"></audio>
+</body>
+</html>

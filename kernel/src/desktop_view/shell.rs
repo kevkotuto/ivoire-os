@@ -19,7 +19,23 @@ pub enum Page {
 }
 
 pub const SHELL_ROWS: usize = 6;
-pub(super) const DOCK: Rect = Rect::new((super::WIDTH-432)/2, super::HEIGHT-60, 432, 56);
+
+// Pixel centres map to pixel centres, including when a source dimension is one.
+#[inline]
+pub(crate) fn sample_axis(i: usize, src: usize, dst: usize) -> usize {
+    (((2*i+1)*src*128 + dst/2) / dst).saturating_sub(128).min((src-1)*256)
+}
+
+// Two packed byte pairs in parallel. The 8-bit interpolation weight and
+// half-step bias fit in each 16-bit lane without carrying into its neighbour.
+#[inline]
+pub(crate) fn mix_pixels(a: u32, b: u32, t: u32) -> u32 {
+    let lanes = |u: u32,v: u32| {
+        (((u & 0xff00ff)*(256-t)+(v & 0xff00ff)*t+0x800080)>>8)&0xff00ff
+    };
+    lanes(a,b) | (lanes(a>>8,b>>8)<<8)
+}
+pub(super) fn dock_rect() -> Rect { Rect::new((super::ui_width()-432)/2-78, super::ui_height()-60,536,56) }
 pub(super) const SETTINGS_CLOSE: Rect = Rect::new(684, 71, 32, 24);
 pub(super) const APP_WINDOW: Rect = Rect::new(112, 66, 576, 342);
 const BACK: Rect = Rect::new(128, 76, 32, 24);
@@ -48,24 +64,45 @@ const TRANSFERS: [(Action, Rect, &str, &str); 3] = [
 ];
 const HISTORY: Rect = Rect::new(494, 113, 172, 32);
 const PURGE: Rect = Rect::new(304, 364, 176, 32);
-const DOCK_ITEMS: [(Page, Action); 4] = [
+const DOCK_ITEMS: [(Page, Action); 7] = [
     (Page::Files, Action::Files),
+    (Page::Terminal, Action::Terminal),
     (Page::Search, Action::Search),
+    (Page::Tasks, Action::Tasks),
     (Page::Settings, Action::Settings),
+    (Page::Clipboard, Action::Clipboard),
     (Page::Bin, Action::Bin),
 ];
-const GLASS: u32 = 0xece9ff;
-const GLASS_EDGE: u32 = 0xe6f6ff;
+
 const AMBER_INK: u32 = 0x854210;
 
 const fn row(index: usize) -> Rect {
     Rect::new(134, ROW_TOP + ROW_STEP * index, 532, 30)
 }
 
+#[cfg(feature="desktop-session")]
+pub(super) fn list_hover(x:i32, y:i32, count:usize) -> Option<Rect> {
+    (0..count.min(SHELL_ROWS)).map(row).find(|r| r.contains(x,y))
+}
+
+#[cfg(feature="desktop-session")]
+impl Canvas {
+    // A transient glaze over the final surface. Selection and cursor backing
+    // stay independent of hover, including in the dark search palette.
+    pub(super) fn hover_glaze(&self, r: Rect, dark: bool) {
+        let tint = if dark { WHITE } else { 0x41755b };
+        self.glass(r, 9.min(r.h / 2).min(r.w / 2), |x,y,coverage,rim| {
+            let weight = (if dark { 21 } else { 17 }) + rim / 4;
+            blend(self.get(x,y),tint,weight * coverage / 255)
+        });
+    }
+}
+
 const fn filter_button(index: usize) -> Rect { Rect::new(134 + 133 * index, 364, 129, 29) }
 
-const fn dock_item(index: usize) -> Rect {
-    Rect::new(DOCK.x+8+104*index,DOCK.y+10,104,36)
+fn dock_item(index: usize) -> Rect {
+    let r = dock_rect();
+    Rect::new(super::ui_width()/2-182+52*index,r.y,52,54)
 }
 
 pub fn dock_click(x: i32, y: i32) -> Action {
@@ -174,6 +211,10 @@ impl CachedText {
 }
 
 pub(super) struct Content {
+    #[cfg(feature="desktop-session")]
+    dock_back: alloc::vec::Vec<u32>,
+    #[cfg(feature="desktop-session")]
+    dock_open: u8,
     title: CachedText,
     rows: alloc::vec::Vec<CachedText>,
     query: CachedText,
@@ -183,6 +224,10 @@ pub(super) struct Content {
 
 impl Content {
     pub(super) const EMPTY: Self = Self {
+        #[cfg(feature="desktop-session")]
+        dock_back: alloc::vec::Vec::new(),
+        #[cfg(feature="desktop-session")]
+        dock_open: 0,
         title: CachedText::EMPTY,
         rows: alloc::vec::Vec::new(),
         query: CachedText::EMPTY,
@@ -194,7 +239,7 @@ impl Content {
     pub(super) fn paint_terminal(&self, canvas: &Canvas, selected: bool) {
         let mut lines = [""; super::fullscreen::TERMINAL_ROWS];
         for (line,cached) in lines.iter_mut().zip(&self.rows) {*line = cached.as_str();}
-        canvas.fullscreen_terminal(&lines[..self.rows.len().min(lines.len())], self.query.as_str(), selected);
+        canvas.fullscreen_terminal(&lines[..self.rows.len().min(lines.len())], self.query.as_str(), self.selected, selected,self.title());
     }
 
     pub(super) fn title(&self) -> &str {
@@ -227,7 +272,7 @@ impl Content {
 
 const FILE_MENU: &[(Action, &str, &str)] = &[
     (Action::Open, "Open", "Ouvrir"),
-    (Action::Trash, "Move to bin", "Mettre au bac"),
+    (Action::Trash, "Move to Reprise", "Vers Reprise"),
     (Action::Info, "Get info", "Lire les informations"),
     (Action::Rename, "Rename", "Renommer"),
     (Action::Duplicate, "Duplicate", "Dupliquer"),
@@ -240,7 +285,7 @@ const FOLDER_MENU: &[(Action, &str, &str)] = &[
     (Action::Clipboard, "Clipboard", "Presse-papiers"),
 ];
 const DESKTOP_MENU: &[(Action, &str, &str)] = &[
-    (Action::Files, "Files", "Classeur"),
+    (Action::Files, "Navi", "Navi"),
     (Action::Terminal, "Terminal", "Terminal"),
     (Action::Tasks, "Task manager", "Gestionnaire des tâches"),
     (Action::Search, "Search", "Recherche"),
@@ -255,9 +300,32 @@ pub struct ContextMenu {
     y: usize,
     items: &'static [(Action, &'static str, &'static str)],
     can_paste: bool,
+    bar: bool,
+    width: usize,
 }
 
 impl ContextMenu {
+    #[cfg(feature="desktop-session")]
+    pub fn dock(page:Page,open:bool,x:i32)->Option<Self>{
+        use Action::*;
+        macro_rules! commands {
+            ($page:expr,$launch:expr,$en:literal,$fr:literal,$extra:expr,$ex_en:literal,$ex_fr:literal) => {
+                &[($launch,$en,$fr),($extra,$ex_en,$ex_fr),(DockHide($page),"Hide","Masquer"),(DockClose($page),"Close window","Fermer la fenêtre")]
+            }
+        }
+        let items:&'static [(Action,&str,&str)]=match page{
+            Page::Files=>commands!(Page::Files,Files,"Open Navi","Ouvrir Navi",DockPair,"With Terminal","Avec le Terminal"),
+            Page::Terminal=>commands!(Page::Terminal,Terminal,"Open Terminal","Ouvrir le Terminal",DockPair,"With Navi","Avec Navi"),
+            Page::Bin=>commands!(Page::Bin,Bin,"Open Recovery","Ouvrir Reprise",Files,"Open Navi","Ouvrir Navi"),
+            Page::Search=>commands!(Page::Search,Search,"Search","Rechercher",Clipboard,"Clipboard","Presse-papiers"),
+            Page::Settings=>commands!(Page::Settings,Settings,"Settings","Réglages",Tasks,"Activity","Activité"),
+            _=>return Option::None,
+        };
+        let items=if open {items}else{&items[..2]};
+        Some(Self{x:(x-MENU_WIDTH as i32/2).clamp(0,(super::ui_width()-MENU_WIDTH) as i32) as usize,
+          y:dock_rect().y-22-items.len()*MENU_ROW,items,bar:false,width:MENU_WIDTH,can_paste:false})
+    }
+
     pub fn at(page: Page, file: bool, can_paste: bool, x: i32, y: i32) -> Option<Self> {
         let items = match (page, file) {
             (Page::Files, true) => FILE_MENU,
@@ -267,10 +335,10 @@ impl ContextMenu {
         };
         let height = 12 + items.len() * MENU_ROW;
         Some(Self {
-            x: x.clamp(0, (super::WIDTH - MENU_WIDTH) as i32) as usize,
-            y: y.clamp(0, (super::HEIGHT - height) as i32) as usize,
+            x: x.clamp(0, (super::ui_width() - MENU_WIDTH) as i32) as usize,
+            y: y.clamp(0, (super::ui_height() - height) as i32) as usize,
             items,
-            can_paste,
+            can_paste,bar:false,width:MENU_WIDTH,
         })
     }
 
@@ -278,7 +346,7 @@ impl ContextMenu {
         Rect::new(
             self.x + 5,
             self.y + 6 + row * MENU_ROW,
-            MENU_WIDTH - 10,
+            self.width - 10,
             MENU_ROW,
         )
     }
@@ -322,7 +390,8 @@ impl super::View {
         let new_scene = self.base != canvas.pixels.addr()
             || self.scale != canvas.scale
             || self.page != Some(page)
-            || self.menu != menu;
+            || self.menu != menu
+            || menu.is_some_and(|m|m.bar && m.hit(pointer.0,pointer.1)!=self.menu_hover);
         let new_language = self.english != english;
         let title = CachedText::visible_prefix(title);
         let query = if page == Page::Search {
@@ -351,7 +420,9 @@ impl super::View {
             None if page == Page::Search && SEARCH_FIELD.contains(pointer.0, pointer.1) => {
                 Shape::Text
             }
-            None => Shape::Arrow,
+            #[cfg(feature="desktop-session")]
+            None if dock_click(pointer.0,pointer.1)!=Action::None || self.home_overlay.dock_target(pointer.0,pointer.1,true,true) => Shape::Hand,
+            None => self.contextual_arrow(pointer.0),
         };
         let placement = Placement::at(pointer, shape);
 
@@ -378,6 +449,16 @@ impl super::View {
                 self.pointer=Some(placement);
                 return;
             }
+            #[cfg(feature="desktop-session")]
+            if self.wallpaper_delay()==Some(0) && old==placement {
+                self.pointer_backing.restore(&canvas,old);
+                let r=self.backdrop.wave(&canvas);
+                self.pointer_backing.draw(&canvas,old,|x,y|canvas.get(x,y));
+                crate::virtio_gpu::cursor_damage(0,r.y as u16,r.w as u16,r.h as u16);
+                return;
+            }
+            #[cfg(feature="desktop")]
+            if old==placement { crate::virtio_gpu::unchanged(); }
             if old != placement {
                 self.pointer_backing.move_to(&canvas, old, placement);
                 self.pointer = Some(placement);
@@ -385,6 +466,9 @@ impl super::View {
             return;
         }
         if new_scene {
+            #[cfg(feature="desktop-session")]
+            self.backdrop.draw(&canvas);
+            #[cfg(not(feature="desktop-session"))]
             canvas.wallpaper();
         } else if let Some(old) = self.pointer {
             self.pointer_backing.restore(&canvas, old);
@@ -394,10 +478,13 @@ impl super::View {
         #[cfg(feature = "desktop-session")]
         if draw_home {
             if !new_scene {
-                canvas.restore_wallpaper(Rect::new(super::WIDTH/2-170, 44, 340, 107));
+                canvas.restore_wallpaper(Rect::new(super::ui_width()/2-170, 44, 340, 107));
             }
-            canvas.clock(minute, english);
-            canvas.home(english,self.home_overlay,&self.home_layout,full_bin);
+            if super::display::animated() && self.home_overlay==super::home::Overlay::None {
+                self.backdrop.wave(&canvas);
+            }
+
+            canvas.home(english,self.home_overlay,&self.home_layout,full_bin,self.space,&self.feed);
             self.clock_minute = minute;
         }
         if draw_window {
@@ -408,13 +495,24 @@ impl super::View {
             self.shell.set(title, rows, selected, query);
         }
         if draw_dock {
+            #[cfg(not(feature="desktop-session"))]
             canvas.dock(page, english, full_bin,self.dock_motion);
+            #[cfg(feature="desktop-session")]
+            {
+                self.shell.dock_open = self.compositor.hidden;
+                if new_scene || !self.restore_shelf(&canvas) {
+                    self.prepare_shelf(&canvas);
+                }
+                self.shelf_apps(&canvas, page, english, full_bin, pointer.0.max(0) as usize);
+            }
             #[cfg(feature="desktop-session")]
             canvas.minimized(self.compositor.hidden,english);
         }
 
         #[cfg(feature="desktop-session")]
         self.drop_stamp.capture(&canvas,page==Page::Desktop);
+        #[cfg(feature="desktop-session")]
+        if draw_home {canvas.global_bar(page,english,0,menu);}
         if draw_menu && let Some(overlay) = menu {
             canvas.context_menu(overlay, hovered, english, draw_menu_frame);
         }
@@ -438,8 +536,8 @@ fn label(english: bool, en: &'static str, fr: &'static str) -> &'static str {
 pub(super) fn app_name(page: Page, english: bool) -> &'static str {
     match page {
         Page::Desktop => label(english, "Desktop", "Bureau"),
-        Page::Files => label(english, "Files", "Classeur"),
-        Page::Bin => label(english, "Bin", "Bac"),
+        Page::Files => "Navi",
+        Page::Bin => "Reprise",
         Page::Search => label(english, "Search", "Recherche"),
         Page::Settings => label(english, "Settings", "Réglages"),
         Page::Clipboard => label(english, "Clipboard", "Presse-papiers"),
@@ -452,6 +550,54 @@ pub(super) fn app_name(page: Page, english: bool) -> &'static str {
 
 #[cfg(feature = "desktop-session")]
 impl super::View {
+    pub(super) fn workspace_dock(&mut self, canvas: &Canvas, windows: &super::windows::Windows,
+                                 page: Page, en: bool, full: bool) {
+        self.shell.dock_open = windows.visible().fold(windows.hidden_mask(), |mask, app| {
+            mask | (1 << app as usize)
+        });
+        self.prepare_shelf(canvas);
+        self.shelf_apps(canvas, page, en, full, self.pointer.map_or(0, |p| p.point.0));
+    }
+
+    fn shelf_apps(&self, canvas: &Canvas, page: Page, en: bool, full: bool, px: usize) {
+        let motion = if self.home_overlay == super::home::Overlay::None {
+            self.dock_motion
+        } else { (None, 0) };
+        let t=if self.home_overlay==super::home::Overlay::None{self.reveal}else{0};
+        canvas.shelf_icons(page,en,full,motion,t,self.shell.dock_open,(self.previous_dock,px));
+    }
+
+    // Cache the actual composited scene behind the glass but excluding the
+    // pointer, tooltip and icons. A magnified icon can cross a window boundary.
+    fn shelf_area(scale: usize) -> Rect {
+        let r = dock_rect();
+        Rect::new(r.x * scale, (r.y - 12) * scale, r.w * scale, (r.h + 12) * scale)
+    }
+
+    fn prepare_shelf(&mut self, canvas: &Canvas) {
+
+        let r = Self::shelf_area(canvas.scale);
+        let saved = &mut self.shell.dock_back;
+        saved.resize(r.w * r.h, 0);
+        for (j, row) in saved.chunks_exact_mut(r.w).enumerate() {
+            for (i, pixel) in row.iter_mut().enumerate() {
+                *pixel = canvas.get(r.x + i, r.y + j);
+            }
+        }
+    }
+
+    fn restore_shelf(&self, canvas: &Canvas) -> bool {
+        let r = Self::shelf_area(canvas.scale);
+        let saved = &self.shell.dock_back;
+        if saved.len() != r.w * r.h { return false; }
+        for (j, row) in saved.chunks_exact(r.w).enumerate() {
+            for (i, &pixel) in row.iter().enumerate() {
+                canvas.set(r.x + i, r.y + j, pixel);
+            }
+        }
+        true
+    }
+
     pub(super) fn dock_frame(&mut self, canvas: &Canvas, placement: Placement, full: bool) -> bool {
         let Some(old) = self.pointer else {
             return false;
@@ -466,38 +612,14 @@ impl super::View {
             .max(new_bounds.left as usize + new_bounds.extent);
         let mut bottom = (old_bounds.top as usize + old_bounds.extent)
             .max(new_bounds.top as usize + new_bounds.extent);
-        for (index, (page, _)) in DOCK_ITEMS.iter().enumerate() {
-            if Some(*page) != self.previous_dock && Some(*page) != self.dock_motion.0 {
-                continue;
-            }
-            let tile = dock_item(index);
-            let (x, y) = (tile.x + tile.w / 2 - 13, DOCK.y + 6);
-            // Every icon lies in the fully opaque inner part of the dock glass shape.
-            for py in y * scale..(y + 26) * scale {
-                for px in x * scale..(x + 26) * scale {
-                    canvas.set(
-                        px,
-                        py,
-                        blend(wallpaper_color(px / scale, py / scale), GLASS, 202),
-                    );
-                }
-            }
-            canvas.dock_sprite(
-                *page,
-                x,
-                y,
-                full,
-                if Some(*page) == self.dock_motion.0 {
-                    self.dock_motion.1
-                } else {
-                    0
-                },
-            );
-            left = left.min(x * scale);
-            top = top.min(y * scale);
-            right = right.max((x + 26) * scale);
-            bottom = bottom.max((y + 26) * scale);
-        }
+        if !self.restore_shelf(canvas) { return false; }
+        self.shelf_apps(canvas, self.page.unwrap_or(Page::Desktop), self.english, full, placement.point.0);
+        canvas.minimized(self.compositor.hidden, self.english);
+        let r = Self::shelf_area(scale);
+        left = left.min(r.x);
+        top = top.min(r.y);
+        right = right.max(r.x + r.w);
+        bottom = bottom.max(r.y + r.h);
         self.pointer_backing
             .draw(canvas, placement, |x, y| canvas.get(x, y));
         self.pointer = Some(placement);
@@ -513,7 +635,28 @@ impl super::View {
 
 impl Canvas {
     pub(super) fn context_menu(&self, menu: ContextMenu, hovered: Action, english: bool, frame: bool) {
-        let fill = 0xf3f0fa;
+        #[cfg(feature="desktop-session")]
+        if menu.bar {
+            let bounds=Rect::new(menu.x,menu.y,menu.width,menu.items.len()*MENU_ROW+12);
+            self.frosted(bounds,13,0x24232b,196);
+            for (i,&(action,en,fr)) in menu.items.iter().enumerate(){
+                let r=menu.line(i);
+                let hot=action==hovered;
+                if hot {self.dock_shape(r,8,0x625245,0x625245);}
+                let key=shortcut(action,english);
+                let right=r.x+r.w-10;
+                self.text(r.x+10,r.y+18,label(english,en,fr).chars(),Font::Caption,right,
+                    if action==Action::Paste && !menu.can_paste {0xaaa7aa}else{WHITE});
+                if !key.is_empty(){
+                    self.text(right-caption_width(key,self.scale),r.y+18,key.chars(),Font::Caption,right,0xd2cdd0);
+                }
+                if i+1<menu.items.len() && matches!(action,Action::ClearTerminal|Action::FileList(true)|Action::Tasks|Action::Recall|Action::Zoom|Action::Rename){
+                    self.fill(Rect::new(r.x+10,r.y+r.h-1,r.w-20,1),0x656169);
+                }
+            }
+            return;
+        }
+        let fill=0xfbfaf7;
         if frame {
             let rect = Rect::new(menu.x, menu.y, MENU_WIDTH, menu.items.len() * MENU_ROW + 12);
             self.glass(rect, 10, |x, y, alpha, edge| {
@@ -524,7 +667,7 @@ impl Canvas {
             let rect = menu.line(row);
             let hot = action == hovered;
             self.fill(rect, if hot { BLUE } else { fill });
-            if !hot && matches!(action, Action::Trash | Action::Info | Action::Copy) {
+            if !hot && matches!(action, Action::Trash | Action::Info | Action::Copy | Action::DockHide(_)) {
                 self.fill(Rect::new(rect.x + 9, rect.y, rect.w - 18, 1), DIVIDER);
             }
             let color = if hot {
@@ -545,37 +688,86 @@ impl Canvas {
     }
 
     pub(super) fn dock(&self, page: Page, english: bool, full_bin: bool, motion: (Option<Page>, usize)) {
-        self.glass(DOCK, 24, |x, y, inside, edge| {
-            let base = wallpaper_color(x / self.scale, y / self.scale);
-            let glass = blend(base, GLASS, 202);
-            let rim = blend(glass, GLASS_EDGE, 208);
-            blend(base, blend(glass, rim, edge), inside)
+
+        self.shelf_icons(page, english, full_bin, motion, 0, 0, (None,0));
+    }
+
+    fn shelf_glass(&self,r:Rect) {
+        let scale = self.scale;
+        // Frost the actual wallpaper or window underneath. Collect all taps
+        // before painting to prevent streaks. Hover reuses the completed shelf.
+        const COLS: usize = 64;
+        const ROWS: usize = 7;
+        let mut frost = [0u32; COLS * ROWS];
+        for (i, cell) in frost.iter_mut().enumerate() {
+            let x = (r.x + (r.w-6) * (i % COLS)/(COLS-1)) * scale;
+            let y = (r.y + 8 * (i / COLS)) * scale;
+            let pair = |dy: usize| mix_pixels(self.get(x + scale, y + dy),
+                                       self.get(x + 5 * scale, y + dy), 128);
+            *cell = mix_pixels(pair(2 * scale), pair(6 * scale), 128);
+        }
+        let (w, h) = (r.w * scale, r.h * scale);
+        let step_x=(COLS<<16)/w;
+        let step_y=(ROWS<<16)/h;
+        self.glass(r, 28, |x, y, inside, edge| {
+            let (u, v) = (x - r.x * scale, y - r.y * scale);
+            let sx=((u*step_x+step_x/2)>>8).saturating_sub(128);
+            let sy=((v*step_y+step_y/2)>>8).saturating_sub(128);
+            let row = |j: usize| {
+                let i = sx >> 8;
+                let line = &frost[j * COLS..][..COLS];
+                mix_pixels(line[i], line[(i+1).min(COLS-1)], (sx & 255) as u32)
+            };
+            let j = sy >> 8;
+            let scene = mix_pixels(row(j), row((j+1).min(ROWS-1)), (sy & 255) as u32);
+            let t = (v * 256 / h) as u32;
+            let tint = mix_pixels(0x201f1e, 0x090908, t);
+            let smoke = mix_pixels(scene, tint, 227 + t/15);
+            let gloss = mix_pixels(smoke, 0xeaf9ff, 6u32.saturating_sub(t/2));
+            // One physical pixel on straight edges, softened around corners.
+            let border = u.min(w-1-u).min(v.min(h-1-v));
+            let strength = if border == 1 { 0 } else if border == 0 { 52 } else { 35 };
+            let color = mix_pixels(gloss, 0xeaf9ff, edge * strength / 255);
+            if inside==255{color}else{blend(self.get(x,y), color, inside)}
         });
+    }
 
-        let bin = dock_item(DOCK_ITEMS.len() - 1);
-        self.fill(Rect::new(bin.x, DOCK.y + 12, 1, DOCK.h - 24), 0x89a9c2);
-
-        for (index, (item, _)) in DOCK_ITEMS.into_iter().enumerate() {
-            let tile = dock_item(index);
-            let center = tile.x + tile.w / 2;
-            let caption = app_name(item, english);
-            let atlas = Font::Caption.atlas(self.scale);
-            let caption_width = caption
-                .chars()
-                .map(|ch| atlas.glyph(ch).advance)
-                .sum::<usize>()
-                .div_ceil(self.scale);
-            self.dock_sprite(item, center - 13, DOCK.y + 6, full_bin, if motion.0==Some(item){motion.1}else{0});
-            self.text(
-                center - caption_width / 2,
-                DOCK.y + 45,
-                caption.chars(),
-                Font::Caption,
-                tile.x + tile.w,
-                INK,
-            );
-            if item == page || (page == Page::Preview && item == Page::Files) {
-                self.dock_shape(Rect::new(center - 3, DOCK.y + 50, 6, 3), 1, BLUE, BLUE);
+    fn shelf_icons(&self,page:Page,_en:bool,full:bool,motion:(Option<Page>,usize),
+                   step:usize,mask:u8,(last,px):(Option<Page>,usize)){
+        let r=dock_rect();
+        let mid=super::ui_width()/2;
+        let ease=[0,3,11,23,39,58,78,95,108,118,124,127,128][step];
+        let spread=(ease*13+64)/128;
+        self.shelf_glass(Rect::new(mid-190-spread,r.y,380+2*spread,56));
+        for (i,(item,_)) in DOCK_ITEMS.into_iter().enumerate(){
+            let anchor=dock_item(i).x+26;
+            let distance=px as isize-anchor as isize;
+            let active=motion.0==Some(item);
+            let phase=if active{motion.1}else{0};
+            let near=if motion.0.is_some(){62-distance.unsigned_abs().min(62)}
+                else if last==Some(item){62}else{0};
+            let gain=near*near*ease/(62*62);
+            let shift=(i as isize-3)*spread as isize/3;
+            let pull=if active{distance*ease as isize/640}else{0};
+            let center=anchor.saturating_add_signed(shift+pull);
+            let cy=r.y+28-(gain*3+64)/128;
+            let highlight=if last==Some(item){ease}else{0};
+            if highlight>0{
+                let radius=15+highlight*6/128;
+                let bg=mix_pixels(0x2a2826,0xffb638,(highlight*2) as u32);
+                self.dock_shape(Rect::new(center-radius,cy-radius,2*radius,2*radius),radius,bg,bg);
+            }
+            let size=26+2*((gain+25)/50);
+            let ink=mix_pixels(0xf7f6f2,0x221b11,(highlight*2) as u32);
+            self.dock_sprite(item,center-size/2,cy-size/2,full,phase,size,ink);
+            let current=item==page || (matches!(page,Page::Preview|Page::Rename)&&item==Page::Files);
+            #[cfg(feature="desktop-session")]
+            let open=item!=Page::Clipboard && super::windows::App::from_page(item).is_some_and(|a|mask&(1<<a as usize)!=0);
+            #[cfg(not(feature="desktop-session"))]
+            let open=mask!=0;
+            if current||open{
+                let dot=if current{0xffbc54}else{0xbdbab5};
+                self.dock_shape(Rect::new(center-2,r.y+48,4,4),2,dot,dot);
             }
         }
     }
@@ -585,8 +777,11 @@ impl Canvas {
         let radius = radius * self.scale;
         let width = rect.w * self.scale;
         let height = rect.h * self.scale;
-        let outer = (radius * 4).pow(2);
-        let inner = ((radius - self.scale) * 4).pow(2);
+        // Linear coverage across the one-pixel band at each circle edge.
+        let coverage=|r:usize,d:usize| {
+            if r==0{return 0}
+            (((2*r+1).pow(2).saturating_sub(d)*255)/(8*r)).min(255) as u32
+        };
         for v in 0..height {
             for u in 0..width {
                 let x = rect.x * self.scale + u;
@@ -594,23 +789,15 @@ impl Canvas {
                 let col = u.min(width - 1 - u);
                 let row = v.min(height - 1 - v);
                 let (inside, rim) = if col < radius && row < radius {
-                    let mut inside = 0;
-                    let mut rim = 0;
-                    for sy in 0..4 {
-                        for sx in 0..4 {
-                            let dx = (radius - col) * 4 - sx - 1;
-                            let dy = (radius - row) * 4 - sy - 1;
-                            let distance = dx * dx + dy * dy;
-                            inside += u32::from(distance <= outer);
-                            rim += u32::from(distance <= outer && distance > inner);
-                        }
-                    }
-                    (inside, rim)
+                    let d=(2*(radius-col)-1).pow(2)+(2*(radius-row)-1).pow(2);
+                    let a=coverage(radius,d);
+                    let b=coverage(radius-self.scale,d);
+                    (a,if b==0{255}else{a.saturating_sub(b)})
                 } else {
-                    (16, 16 * u32::from(col < self.scale || row < self.scale))
+                    (255,255*u32::from(col<self.scale||row<self.scale))
                 };
-                if inside != 0 {
-                    self.set(x, y, paint(x, y, inside * 255 / 16, rim * 255 / inside));
+                if inside!=0 {
+                    self.set(x, y, paint(x, y, inside, rim));
                 }
             }
         }
@@ -618,15 +805,16 @@ impl Canvas {
 
     pub(super) fn dock_shape(&self, rect: Rect, radius: usize, fill: u32, edge: u32) {
         self.glass(rect, radius, |x, y, alpha, rim| {
-            blend(self.get(x, y), blend(fill, edge, rim), alpha)
+            let fg=if rim==0{fill}else{blend(fill,edge,rim)};
+            if alpha==255{fg}else{blend(self.get(x,y),fg,alpha)}
         });
     }
 
     pub(super) fn dock_icon(&self, item: Page, x: usize, y: usize, full: bool) {
-        self.dock_sprite(item,x,y,full,0);
+        self.dock_sprite(item,x,y,full,0,26,INK);
     }
 
-    fn dock_sprite(&self, item: Page, x: usize, y: usize, full: bool, phase: usize) {
+    pub(super) fn dock_sprite(&self, item: Page, x: usize, y: usize, full: bool, phase: usize, size: usize, ink:u32) {
         let index = match item {
             Page::Files => phase, Page::Search => 4+phase, Page::Settings => 8+phase,
             Page::Bin => 12+phase, Page::Terminal => 16, Page::Tasks => 17,
@@ -635,23 +823,54 @@ impl Canvas {
         let bytes = include_bytes!("../../assets/dock/gallery.rle");
         let offset = |i: usize| 80 + u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap()) as usize;
         let data = &bytes[offset(index)..offset(index+1)];
+        // Decode the palette indices into a compact scratch buffer, then
+        // resample in premultiplied colour to preserve translucent outlines.
+        let mut palette = [0u32;64];
+        for (entry, rgba) in palette.iter_mut().zip(data[..256].chunks_exact(4)) {
+            let alpha = u32::from(rgba[3]);
+            let rgb=ink;
+            *entry = (alpha << 24) | blend(0,rgb,alpha);
+        }
+        const SIDE: usize = 78; // tools/build_dock_icons.py, 26 pt at 3x
+        let mut indices = alloc::vec![0u8; SIDE*SIDE];
         let mut pos = 0usize;
         for run in data[256..].chunks_exact(2) {
-            let j = usize::from(run[1])*4;
-            let color = u32::from_be_bytes([0,data[j],data[j+1],data[j+2]]);
-            let alpha = u32::from(data[j+3]);
-            let end = pos+usize::from(run[0]);
-            if alpha != 0 {
-                for n in pos..end {
-                    let (sx,sy) = (n%52,n/52);
-                    if self.scale==1 && (sx%2!=0 || sy%2!=0) {continue;}
-                    let (px,py) = (x*self.scale+sx*self.scale/2,y*self.scale+sy*self.scale/2);
-                    self.set(px,py,if alpha==255 {color} else {blend(self.get(px,py),color,alpha)});
-                }
-            }
-            pos=end;
+            let end = pos + run[0] as usize;
+            indices[pos..end].fill(run[1]);
+            pos = end;
         }
-        if full && item==Page::Bin {self.dock_shape(Rect::new(x+20,y+2,6,6),3,0xd28e3e,WHITE);}
+        let n = size*self.scale;
+        // Reuse one horizontal map for every scanline. Magnified tiles are
+        // filtered in premultiplied RGBA before the single background read.
+        let mut columns = [0u16; 72*2];
+        for (i, col) in columns.iter_mut().take(n).enumerate() {
+            *col = sample_axis(i,SIDE,n) as u16;
+        }
+        let at = |k: usize| palette[indices[k] as usize];
+        for j in 0..n {
+            let sy = sample_axis(j,SIDE,n);
+            let v = (sy>>8)*SIDE;
+            let v2 = (v+SIDE).min((SIDE-1)*SIDE);
+            for (i, &coord) in columns[..n].iter().enumerate() {
+                let sx = coord as usize;
+                let u = sx>>8;
+                let u2 = (u+1).min(SIDE-1);
+                let t = (sx%256) as u32;
+                let top = mix_pixels(at(v+u),at(v+u2),t);
+                let bottom = mix_pixels(at(v2+u),at(v2+u2),t);
+                let rgba = mix_pixels(top,bottom,(sy%256) as u32);
+                let alpha = rgba >> 24;
+                if alpha == 0 { continue; }
+                let (px,py) = (x*self.scale+i, y*self.scale+j);
+                let rgb = rgba & 0xffffff;
+                let color = if alpha == 255 { rgb } else { rgb + blend(self.get(px,py),0,alpha) };
+                self.set(px,py,color);
+            }
+        }
+        if full && item==Page::Bin {
+            let badge = if size > 30 { 10 } else { 6 };
+            self.dock_shape(Rect::new(x+size-badge,y+2,badge,badge),badge/2,0xef8137,WHITE);
+        }
     }
 
     pub(super) fn shell_close(&self, rect: Rect) {
@@ -677,6 +896,8 @@ impl Canvas {
         self.border(APP_WINDOW, super::WINDOW_EDGE, PAPER);
         self.fill(Rect::new(113, 67, 574, 40), super::TITLE_BAR);
         self.fill(Rect::new(113, 107, 574, 1), DIVIDER);
+        // Desktop corners are clipped once at their real screen location.
+        #[cfg(not(feature="desktop-session"))]
         self.rounded_corners(
             APP_WINDOW,
             22,
@@ -703,7 +924,7 @@ impl Canvas {
 
         #[cfg(feature = "desktop-session")]
         if page == Page::Files {
-            self.file_browser(super::file_browser::COMPACT, english, rows, selected, query);
+            self.file_browser(super::file_browser::COMPACT, english, rows, selected, query,false);
             return;
         }
         #[cfg(feature = "desktop-session")]
@@ -723,16 +944,14 @@ impl Canvas {
             let terminal = page == Page::Terminal;
             self.label(142, 139, if terminal {
                 label(english, "Local console · type help", "Console locale · tapez aide")
-            } else { label(english, "User processes", "Processus utilisateur") }, Font::Caption, MUTED);
+            } else { label(english, "Tasks and services", "Tâches et services") }, Font::Caption, MUTED);
             for (index, text) in rows.iter().enumerate() {
                 self.text(142, 173 + 30 * index, text.chars(), Font::Body, 658, INK);
             }
             if terminal {
                 self.rounded_control(Rect::new(134, 356, 532, 34), BUTTON_EDGE, WHITE);
                 self.label(146, 379, "›", Font::Body, BLUE);
-                let visible = super::VisibleText::tail(query, 467, self);
-                if text_selected { self.selection(167, 379, visible.chars()); }
-                self.text(167, 379, visible.chars(), Font::Body, 649, if text_selected { WHITE } else { INK });
+                self.terminal_line(167, 379, 649, query, selected, text_selected, INK, BLUE);
             }
             return;
         }
@@ -791,6 +1010,8 @@ impl Canvas {
             self.search_field(english, query, text_selected);
         } else if page == Page::Preview {
             for (index, text) in rows.iter().enumerate() {
+                #[cfg(feature="desktop-session")]
+                if super::html::paint(self,index,text){continue;}
                 let text = CachedText::visible_prefix(text);
                 self.text(145, 137 + index * 30, text.chars(), Font::Body, 655, INK);
             }
@@ -833,7 +1054,7 @@ impl Canvas {
                     "The clipboard is empty",
                     "Le presse-papiers est vide",
                 ),
-                Page::Bin => label(english, "The bin is empty", "Le bac est vide"),
+                Page::Bin => label(english, "Reprise is empty", "Reprise est vide"),
                 _ => label(english, "This folder is empty", "Ce dossier est vide"),
             };
             self.label(146, 191, message, Font::Body, MUTED);
@@ -881,7 +1102,7 @@ impl Canvas {
                 self.fill(Rect::new(134, 355, 532, 1), DIVIDER);
                 self.window_command(
                     COMMAND,
-                    label(english, "Move to bin", "Mettre au bac"),
+                    label(english, "Move to Reprise", "Vers Reprise"),
                     enabled,
                     true,
                 );
@@ -890,7 +1111,7 @@ impl Canvas {
                 self.fill(Rect::new(134, 355, 532, 1), DIVIDER);
                 self.window_command(
                     PURGE,
-                    label(english, "Delete permanently", "Supprimer du bac"),
+                    label(english, "Delete permanently", "Effacer pour de bon"),
                     enabled,
                     true,
                 );
@@ -920,7 +1141,7 @@ impl Canvas {
         } else if destructive {
             (0xe4b990, 0xffeedc, AMBER_INK)
         } else {
-            (BUTTON_EDGE, 0xe3effe, BLUE)
+            (BUTTON_EDGE, 0xdceddf, BLUE)
         };
         self.rounded_control(rect, edge, fill);
         let atlas = Font::Caption.atlas(self.scale);
@@ -940,6 +1161,37 @@ impl Canvas {
         );
     }
 
+    // Measure in physical glyph advances, including fractional logical pixels.
+    // Keep context to the right when editing a long command in a narrow pane.
+    pub(super) fn terminal_line(&self, x: usize, baseline: usize, right: usize,
+        line: &str, caret: usize, selected: bool, ink: u32, accent: u32) {
+        let caret = if line.is_char_boundary(caret) { caret } else { line.len() };
+        let atlas = Font::Body.atlas(self.scale);
+        let room = right.saturating_sub(x + 3) * self.scale;
+        let suffix = line[caret..].chars().map(|c| atlas.glyph(c).advance).sum::<usize>();
+        let mut width = 0;
+        let mut start = caret;
+        for (i, c) in line[..caret].char_indices().rev() {
+            let advance = atlas.glyph(c).advance;
+            if width + advance > room - suffix.min(room / 3) { break; }
+            start = i;
+            width += advance;
+        }
+        let mut used = width;
+        let mut end = caret;
+        for c in line[caret..].chars() {
+            used += atlas.glyph(c).advance;
+            if used > room { break; }
+            end += c.len_utf8();
+        }
+        let visible = &line[start..end];
+        if selected { self.selection(x, baseline, visible.chars()); }
+        self.text(x, baseline, visible.chars(), Font::Body, right, if selected { WHITE } else { ink });
+        if !selected {
+            self.fill(Rect::new(x + width.div_ceil(self.scale), baseline - 15, 2, 18), accent);
+        }
+    }
+
     pub(super) fn selection(&self, x: usize, baseline: usize, chars: impl Iterator<Item = char>) {
         let atlas = Font::Body.atlas(self.scale);
         let width = chars.map(|ch| atlas.glyph(ch).advance).sum::<usize>().div_ceil(self.scale);
@@ -949,7 +1201,7 @@ impl Canvas {
     /// Sample the underlying scene before painting the glass. A coarse grid
     /// suffices for the low-frequency backdrop and keeps glyphs above it sharp.
     #[cfg(feature = "desktop-session")]
-    fn frosted(&self, rect: Rect, radius: usize, tint: u32, opacity: u32) {
+    pub(super) fn frosted(&self, rect: Rect, radius: usize, tint: u32, opacity: u32) {
         let step = 8*self.scale;
         let width = (rect.w*self.scale).div_ceil(step)+1;
         let height = (rect.h*self.scale).div_ceil(step)+1;
@@ -988,15 +1240,31 @@ impl Canvas {
                 blend(base,blend(glass,WHITE,rim/4),inside)
             });
         };
-        self.frosted(SEARCH_FIELD,18,0x181728,218);
-        self.search_text(en,content.query.as_str(),selected);
         let count = content.rows.len().min(SHELL_ROWS);
-        self.frosted(search_results(count),17,0x252436,196);
+        let results = search_results(count);
+        let bounds = Rect::new(results.x, SEARCH_FIELD.y - 4, results.w,
+            results.y + results.h - SEARCH_FIELD.y + 4);
+        self.frosted(bounds, 20, 0x161412, 244);
+        self.search_text(en,content.query.as_str(),selected);
+        self.fill(Rect::new(bounds.x+17,154,bounds.w-34,1),0x423d37);
         for (i,entry) in content.rows.iter().take(count).enumerate() {
             let r = row(i);
-            if i == content.selected { panel(r,12,WHITE,39); }
-            self.text(r.x+14,r.y+21,entry.as_str().chars(),Font::Body,r.x+r.w-65,WHITE);
-            if i == content.selected { self.label(r.x+r.w-56,r.y+20,label(en,"Enter","Entrée"),Font::Caption,0xe7e5f3); }
+            let active = i == content.selected;
+            if active { panel(r,12,0xffba42,44); }
+            let text = entry.as_str();
+            let ink = if active { 0xffba42 } else { 0xc2bbb0 };
+            let icon = match text.split("  ·  ").next().unwrap_or(text) {
+                "Navi" | "Files" | "Fichiers" => Page::Files,
+                "Terminal" => Page::Terminal,
+                "Reprise" | "Trash" => Page::Bin,
+                "Clipboard" | "Presse-papiers" => Page::Clipboard,
+                "Settings" | "Réglages" | "Actions" => Page::Settings,
+                "Applications" | "Tâches" | "Task manager" => Page::Tasks,
+                _ => Page::Search,
+            };
+            self.dock_sprite(icon,r.x+12,r.y+5,false,0,20,ink);
+            self.text(r.x+42,r.y+21,text.chars(),Font::Body,r.x+r.w-65,0xfaf7ef);
+            if active { self.label(r.x+r.w-56,r.y+20,label(en,"Enter","Entrée"),Font::Caption,ink); }
         }
         if count == 0 {self.label(148,184,label(en,"No results","Aucun résultat"),Font::Body,WHITE);}
     }
@@ -1007,20 +1275,20 @@ impl Canvas {
     }
 
     fn search_text(&self, english: bool, query: &str, selected: bool) {
-        self.search_icon(SEARCH_FIELD.x + 11, SEARCH_FIELD.y + 8, 0xeae6ff);
+        self.dock_sprite(Page::Search, SEARCH_FIELD.x + 10, SEARCH_FIELD.y + 7, false, 0, 22, 0xffba42);
         let x = SEARCH_FIELD.x + 38;
         let baseline = SEARCH_FIELD.y + 24;
         let right = SEARCH_FIELD.x + SEARCH_FIELD.w - 12;
         if query.is_empty() {
             let placeholder = label(english, "Search ivOS…", "Rechercher dans ivOS…");
-            self.fill(Rect::new(x, baseline - 14, 2, 18), 0xe1dcf3);
+            self.fill(Rect::new(x, baseline - 14, 2, 18), 0xffba42);
             self.text(
                 x + 7,
                 baseline,
                 placeholder.chars(),
                 Font::Body,
                 right,
-                0xe1dcf3,
+                0xc2bbb0,
             );
         } else {
             let atlas = Font::Body.atlas(self.scale);
@@ -1035,7 +1303,7 @@ impl Canvas {
             }
             if selected { self.selection(x, baseline, query[start..].chars()); }
             let caret = self.text(x, baseline, query[start..].chars(), Font::Body, right, WHITE);
-            if !selected { self.fill(Rect::new(caret + 1, baseline - 14, 2, 18), 0xe1dcf3); }
+            if !selected { self.fill(Rect::new(caret + 1, baseline - 14, 2, 18), 0xffba42); }
         }
     }
 
@@ -1075,6 +1343,83 @@ impl Canvas {
                     self.set(col, row, blend(self.get(col, row), ink, covered * 255 / 16));
                 }
             }
+        }
+    }
+}
+
+#[cfg(feature="desktop-session")]
+fn bar_layout(page:Page,en:bool,scale:usize)->[(&'static str,usize,usize);5] {
+    let section=match page {
+        Page::Files=>label(en,"View","Affichage"),
+        Page::Terminal=>label(en,"Edit","Édition"),
+        _=>label(en,"Go","Aller"),
+    };
+    let app=match page {Page::Terminal=>"Shell",Page::Tasks=>label(en,"Activity","Activité"),_=>app_name(page,en)};
+    let mut x=6;
+    ["ivOS",app,section,label(en,"Window","Fenêtre"),label(en,"Help","Aide")].map(|name|{
+        let w=caption_width(name,scale)+22;
+        let left=x;
+        x+=w;
+        (name,left,w)
+    })
+}
+
+#[cfg(feature="desktop-session")]
+fn caption_width(text:&str,scale:usize)->usize {
+    let atlas=Font::Caption.atlas(scale);
+    text.chars().map(|ch|atlas.glyph(ch).advance).sum::<usize>().div_ceil(scale)
+}
+
+#[cfg(feature="desktop-session")]
+fn shortcut(action:Action,english:bool)->&'static str {
+    match action {
+        Action::ClearTerminal=>"Ctrl+L",Action::Complete=>"Tab",Action::Recall=>"Ctrl+R",
+        Action::Zoom=>label(english,"Ctrl+Enter","Ctrl+Entrée"),Action::Search=>"F4",Action::Terminal=>"Ctrl+T",
+        Action::Copy=>"Ctrl+C",Action::Cut=>"Ctrl+X",Action::Paste=>"Ctrl+V",_=>""
+    }
+}
+
+#[cfg(feature="desktop-session")]
+impl ContextMenu {
+    pub(crate) fn is_global(self)->bool{self.bar}
+    pub(crate) fn bar(page: Page, en:bool, x:i32, y:usize, file:bool, can_paste:bool)->Option<Self>{
+        use Action::*;
+        let scale=Canvas::current()?.scale;
+        let layout=bar_layout(page,en,scale);
+        let i=layout.iter().position(|&(_,left,w)|x>=left as i32 && x<(left+w) as i32)?;
+        let items:&'static [(Action,&str,&str)]=match (i,page){
+            (0,_)=>&[(Settings,"Settings","Réglages"),(Tasks,"Activity","Activité"),(Lock,"Lock","Verrouiller")],
+            (1,Page::Terminal)=>&[(ClearTerminal,"Clear screen","Effacer l’écran"),(Help,"Commands","Commandes"),(DockPair,"With Navi","Avec Navi")],
+            (1,Page::Files) if file=>FILE_MENU,
+            (1,Page::Files)=>FOLDER_MENU,
+            (1,Page::Tasks)=>&[(TaskProcesses,"Processes","Processus"),(TaskPerformance,"Performance","Performances")],
+            (2,Page::Files)=>&[(FileList(false),"Grid","Grille"),(FileList(true),"List","Liste"),(DockPair,"With Terminal","Avec le Terminal")],
+            (2,Page::Terminal)=>&[(Complete,"Complete","Compléter"),(Recall,"History","Historique"),(Clipboard,"Clipboard","Presse-papiers")],
+            (1,Page::Desktop)=>&[(Settings,"Settings","Réglages"),(Tasks,"Activity","Activité")],
+            (3,Page::Desktop|Page::Search)=>DESKTOP_MENU,
+            (3,_)=>&[(Arrange,"Arrange","Organiser"),(Zoom,"Zoom / restore","Agrandir ou rétablir"),(DockPair,"Navi and Terminal","Navi et Terminal")],
+            (4,_)=>&[(Help,"Terminal commands","Commandes du terminal"),(Search,"Search","Rechercher")],
+            _=>DESKTOP_MENU,
+        };
+        let width=items.iter().map(|&(a,e,f)|{
+            let key=shortcut(a,en);
+            caption_width(label(en,e,f),scale)+32+if key.is_empty(){0}else{18+caption_width(key,scale)}
+        }).max().unwrap_or(0).max(164);
+        Some(Self{x:layout[i].1,y:y+34,items,can_paste,bar:true,width})
+    }
+}
+
+#[cfg(feature="desktop-session")]
+impl Canvas {
+    pub(super) fn global_bar(&self,page:Page,en:bool,y:usize,menu:Option<ContextMenu>){
+        self.fill(Rect::new(0,y,super::ui_width(),32),0x211f1e);
+        self.fill(Rect::new(0,y+31,super::ui_width(),1),0x393533);
+        for (i,(name,x,w)) in bar_layout(page,en,self.scale).into_iter().enumerate(){
+            let active=menu.is_some_and(|m|m.bar && m.x==x && m.y==y+34);
+            if active { self.dock_shape(Rect::new(x,y+3,w,26),13,0x464442,0x464442); }
+            let ink=if i==0 {0xffba42}else{WHITE};
+            self.text(x+11,y+21,name.chars(),Font::Caption,x+w,ink);
+            if i==1 {self.text(x+12,y+21,name.chars(),Font::Caption,x+w,ink);}
         }
     }
 }

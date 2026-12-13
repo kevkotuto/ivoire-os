@@ -23,10 +23,12 @@ fn usage(code: u16) -> Option<u8> {
         86 => 0x64,
         87 => 0x44, // F11
         29 | 97 => 0xe0,
+        102 => 0x4a, // Home
         103 => 0x52,
         105 => 0x50,
         106 => 0x4f,
         108 => 0x51,
+        107 => 0x4d, // End
         111 => 0x4c,
         96 => 0x58,
         100 => 0xe6,
@@ -38,17 +40,49 @@ fn usage(code: u16) -> Option<u8> {
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) const POINTER_WIDTH: i32 = crate::desktop_view::WIDTH as i32;
+pub(crate) fn pointer_width() -> i32 { crate::desktop_view::ui_width() as i32 }
 #[cfg(feature = "desktop")]
-pub(crate) const POINTER_HEIGHT: i32 = crate::desktop_view::HEIGHT as i32;
+pub(crate) fn pointer_height() -> i32 { crate::desktop_view::ui_height() as i32 }
 #[cfg(not(feature = "desktop"))]
-pub(crate) const POINTER_WIDTH: i32 = 800;
+pub(crate) fn pointer_width() -> i32 { 800 }
 #[cfg(not(feature = "desktop"))]
-pub(crate) const POINTER_HEIGHT: i32 = 480;
+pub(crate) fn pointer_height() -> i32 { 480 }
 
 struct Pointer {
     x: i32,
     y: i32,
+}
+
+// Cocoa already supplies momentum events. Retain at most two extra rows
+// after the immediate step, and never synthesize more distance on a timer.
+#[cfg(feature = "desktop-session")]
+#[derive(Default)]
+struct Wheel {
+    pending: i8,
+    next: u64,
+    held: u32,
+}
+
+#[cfg(feature = "desktop-session")]
+impl Wheel {
+    fn queue(&mut self, delta: i32) {
+        if delta == 0 || self.held != 0 { return; }
+        let delta = delta.clamp(-3, 3) as i8;
+        if self.pending.signum() != delta.signum() {
+            self.pending = 0;
+        }
+        let bound = if crate::sched::now_ticks() >= self.next { 3 } else { 2 };
+        self.pending = (self.pending + delta).clamp(-bound, bound);
+    }
+
+    fn delay(&self) -> Option<u64> {
+        (self.pending != 0).then(|| self.next.saturating_sub(crate::sched::now_ticks()))
+    }
+
+    fn cancel(&mut self) {
+        self.pending = 0;
+        self.next = 0;
+    }
 }
 
 pub struct Console {
@@ -58,6 +92,12 @@ pub struct Console {
     modifiers: [u8; 32],
     caps: bool,
     pointer: Pointer,
+    // None for a timer-only update. Releases and free pointer motion can
+    // keep using the captured scene. Presses, drags and scrolling cannot.
+    #[cfg(feature="desktop-session")]
+    passive_batch: Option<bool>,
+    #[cfg(feature = "desktop-session")]
+    wheel: Wheel,
     #[cfg(feature="desktop-session")]
     selection: Option<crate::desktop_view::selection::Selection>,
     #[cfg(any(feature = "desktop", feature = "pi4-bureau"))]
@@ -80,11 +120,15 @@ impl Console {
             lang,
             #[cfg(feature="desktop-session")]
             selection: None,
+            #[cfg(feature="desktop-session")]
+            passive_batch: None,
+            #[cfg(feature = "desktop-session")]
+            wheel: Wheel::default(),
             keys: Keymap::new(Layout::French),
             modifiers: [0; 32],
             caps: false,
             pointer: if cfg!(any(feature = "desktop", feature = "pi4-bureau")) {
-                Pointer { x: POINTER_WIDTH/2, y: POINTER_HEIGHT/2 }
+                Pointer { x: pointer_width()/2, y: pointer_height()/2 }
             } else {
                 Pointer { x: 0, y: 0 }
             },
@@ -97,6 +141,8 @@ impl Console {
             line: [0; 256],
             len: 0,
         };
+        #[cfg(feature="desktop-session")]
+        if let Some((_,profile))=result.session.profile() && profile.us {result.keys.set_layout(Layout::Us);}
         result.settings();
         #[cfg(feature = "desktop-session")]
         crate::desktop_view::boot_splash(3);
@@ -152,9 +198,17 @@ impl Console {
         #[cfg(feature = "desktop")]
         crate::virtio_gpu::begin_frame();
         #[cfg(feature="desktop-session")]
+        let interrupted=self.view.finish_transition();
+        #[cfg(feature="desktop-session")]
         if let Some(selection)=self.selection.as_mut() {
             if selection.draw(self.pointer.x as usize,self.pointer.y as usize) {crate::virtio_gpu::present();}
             return;
+        }
+        #[cfg(feature="desktop-session")]
+        if let Some((true,profile))=self.session.profile(){
+            self.lang=if profile.english{Language::English}else{Language::French};
+            let layout=if profile.us{Layout::Us}else{Layout::French};
+            if self.keys.layout()!=layout {self.keys.set_layout(layout);}
         }
         let english = self.lang == Language::English;
         let layout = self.layout_name();
@@ -168,8 +222,16 @@ impl Console {
         #[cfg(not(feature = "desktop-session"))]
         self.view
             .update(english, layout, text, (self.pointer.x, self.pointer.y));
+        #[cfg(feature="desktop-session")]
+        if interrupted {crate::virtio_gpu::begin_frame();}
         #[cfg(feature="desktop")]
         crate::virtio_gpu::present();
+    }
+    #[cfg(feature="desktop-session")]
+    pub(crate) fn transition_tick(&mut self)->bool{
+        if !self.view.in_transition() {return false}
+        self.view.step_transition((self.pointer.x, self.pointer.y));
+        true
     }
 
     /// The input task remains the sole writer. The operation calls back only as its work progresses.
@@ -286,8 +348,8 @@ impl Console {
         self.pointer.y = self.pointer.y.saturating_add(dy);
         #[cfg(any(feature = "desktop", feature = "pi4-bureau"))]
         {
-            self.pointer.x = self.pointer.x.clamp(0, POINTER_WIDTH - 1);
-            self.pointer.y = self.pointer.y.clamp(0, POINTER_HEIGHT - 1);
+            self.pointer.x = self.pointer.x.clamp(0, pointer_width() - 1);
+            self.pointer.y = self.pointer.y.clamp(0, pointer_height() - 1);
         }
     }
 
@@ -355,7 +417,7 @@ impl Console {
             }
             // HID reports physical keys. AZERTY's A is at the QWERTY Q position.
             let shortcut = if self.keys.layout() == Layout::French && matches!(mods & !3, 8 | 32) {
-                match usage { 0x14 => 0x04, 0x04 => 0x14, _ => usage }
+                match usage { 0x14 => 0x04, 0x04 => 0x14, 0x1a => 0x1d, 0x1d => 0x1a, _ => usage }
             } else { usage };
             if crate::boot_mode::mode() != crate::boot_mode::TERMINAL && self.session.special(shortcut, mods, self.lang == Language::English) {
                 self.keys.set_layout(self.keys.layout());
@@ -409,10 +471,10 @@ impl Console {
     }
 
     #[cfg(feature = "desktop-session")]
-    pub(crate) fn chrome_animating(&self) -> bool { self.view.dock_frame_due() || self.session.drop_animating() || self.session.shows_windows() && self.view.chrome_animating() }
+    pub(crate) fn chrome_animating(&self) -> bool { self.wheel.delay() == Some(0) || self.view.in_transition() || self.view.transition_hover_due() || self.session.greeting_delay()==Some(0) || self.session.media_delay()==Some(0) || self.session.unlocked() && self.view.wallpaper_delay()==Some(0) || self.view.dock_frame_due() || self.session.drop_animating() || self.session.shows_windows() && self.view.chrome_animating() }
 
     #[cfg(feature = "desktop-session")]
-    pub(crate) fn dock_delay(&self) -> Option<u64> { self.view.dock_delay() }
+    pub(crate) fn dock_delay(&self) -> Option<u64> { self.view.dock_delay().into_iter().chain(self.wheel.delay()).chain(self.session.media_delay()).chain(self.session.greeting_delay()).chain(self.view.wallpaper_delay().filter(|_|self.session.unlocked())).min() }
 
     #[cfg(feature = "desktop-session")]
     pub(crate) fn command_running(&self) -> bool { self.session.command_running() }
@@ -430,9 +492,35 @@ impl Console {
         self.session.sample_monitor(&mut self.view, self.lang == Language::English)
     }
 
+    #[cfg(feature = "desktop-session")]
+    pub(crate) fn swipe_space(&mut self, right: bool) {
+        if self.selection.is_none() && self.session.unlocked() && !crate::boot_mode::menu()
+            && crate::boot_mode::mode() != crate::boot_mode::TERMINAL {
+            self.passive_batch = Some(false);
+            self.session.switch_space(right);
+        }
+    }
+
     /// Present the final state of all complete reports in this worker pass.
     #[cfg(feature = "desktop")]
     pub(crate) fn present_input(&mut self) {
+        // A free pointer moves independently of the transition. Process real
+        // scene changes through redraw(), including pending wheel steps.
+        #[cfg(feature="desktop-session")]
+        if self.passive_batch.take() == Some(true) && self.session.unlocked()
+            && self.selection.is_none() && self.wheel.pending == 0 && self.transition_tick() {
+            return;
+        }
+        #[cfg(feature = "desktop-session")]
+        if self.wheel.delay() == Some(0) {
+            let step = self.wheel.pending.signum();
+            if self.session.scroll(self.pointer.x, self.pointer.y, step < 0) {
+                self.wheel.pending -= step;
+                self.wheel.next = crate::sched::now_ticks().saturating_add(3);
+            } else {
+                self.wheel.cancel();
+            }
+        }
         self.lang = Self::native_language();
         #[cfg(feature = "desktop-session")]
         if self.selection.is_none() {self.session.pointer_motion(self.pointer.x,self.pointer.y);}
@@ -441,12 +529,37 @@ impl Console {
 
     #[cfg(feature = "local-input")]
     pub fn event(&mut self, device: usize, kind: u16, code: u16, value: i32) {
+        #[cfg(feature="desktop-session")]
+        {
+            let passive = match (kind, code) {
+                (2, 0 | 1) => self.wheel.held == 0 || value == 0,
+                (3, 0) => self.wheel.held == 0 || value == self.pointer.x,
+                (3, 1) => self.wheel.held == 0 || value == self.pointer.y,
+                (1, _) | (2, _) => value == 0,
+                _ => false,
+            };
+            // A single active event wins, including in multi-device batches.
+            *self.passive_batch.get_or_insert(true) &= passive;
+        }
         match (kind, code) {
             (2, 0) => self.move_pointer(value, 0),
             (2, 1) => self.move_pointer(0, value),
+            #[cfg(feature = "desktop-session")]
+            (2, 8) if self.selection.is_none() && !crate::boot_mode::menu()
+                && crate::boot_mode::mode() != crate::boot_mode::TERMINAL => {
+                self.wheel.queue(value); // EV_REL / REL_WHEEL, positive is up
+            }
             (3, 0) => self.pointer.x = value,
             (3, 1) => self.pointer.y = value,
             (1, _) if (0..=2).contains(&value) && device < self.modifiers.len() => {
+                #[cfg(feature = "desktop-session")]
+                {
+                    if value != 0 { self.wheel.cancel(); }
+                    if code == 272 {
+                        if value == 0 { self.wheel.held &= !(1 << device); }
+                        else { self.wheel.held |= 1 << device; }
+                    }
+                }
                 #[cfg(feature = "desktop")]
                 {
                     self.lang = Self::native_language();
@@ -493,6 +606,11 @@ impl Console {
         #[cfg(feature = "desktop-session")]
         {self.session.pointer_release(); if self.selection.take().is_some(){self.view.invalidate();self.redraw();}}
         if let Some(modifiers) = self.modifiers.get_mut(device) {
+            #[cfg(feature = "desktop-session")]
+            {
+                self.wheel.cancel();
+                self.wheel.held &= !(1 << device);
+            }
             *modifiers = 0;
         }
     }

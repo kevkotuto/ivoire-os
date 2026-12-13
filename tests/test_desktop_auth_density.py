@@ -1,4 +1,4 @@
-"""Exercise the compact form and its pointer targets on the 1200×720 logical desktop."""
+"""Exercise the centered setup assistant and its pointer targets on the 1200×720 logical desktop."""
 
 import os
 import tempfile
@@ -12,6 +12,34 @@ from tools import desktop
 from tools.arm64 import ROOT
 from tools.bench_desktop import capture, key
 from tools.bench_raspi4 import command
+
+
+def wait_color(qmp, folder, x, y, target):
+    until = time.monotonic() + 18
+    while time.monotonic() < until:
+        pixels, width = capture(qmp, folder / "view.ppm")
+        offset = (2 * y * width + 2 * x) * 3
+        if pixels[offset:offset + 3] == bytes.fromhex(target):
+            return
+        time.sleep(.08)
+    raise AssertionError(f"Missing {target} at logical position {(x, y)}")
+
+
+def wait_step(qmp, folder, step):
+    # Only the active step has a wider dot. Wait for it before sending a
+    # burst of input, especially during the first full wallpaper redraw.
+    wait_color(qmp, folder, 546 + step * 20, 557, "355f49")
+
+
+def type_setup_secret(qmp, folder, value):
+    # Password/PIN confirmation shares the previous progress dot. Wait for
+    # the empty field and then its caret, keeping VirtIO input bursts small.
+    wait_color(qmp, folder, 444, 380, "355f49")
+    for index, char in enumerate(value, 1):
+        key(qmp, char)
+        time.sleep(.03)
+        if index % 8 == 0 or index == len(value):
+            wait_color(qmp, folder, 444 + index * 10, 380, "355f49")
 
 
 class WideAuthentication(unittest.TestCase):
@@ -37,7 +65,14 @@ class WideAuthentication(unittest.TestCase):
             def type_text(qmp, text):
                 for ch in text:
                     key(qmp, ch)
-                    time.sleep(0.015)
+                    time.sleep(0.03)
+
+            def type_login(qmp, text):
+                wait_color(qmp, folder, 690, 451, "355f49")
+                for first in range(0, len(text), 6):
+                    chunk = text[first:first + 6]
+                    type_text(qmp, chunk)
+                    wait_color(qmp, folder, 602 + (first + len(chunk)) * 4, 458, "355f49")
 
             def snap(qmp, name):
                 absolute_position(qmp, 2500, 29000)
@@ -54,6 +89,9 @@ class WideAuthentication(unittest.TestCase):
                 return capture(qmp, folder / "view.ppm")
 
             with run_guest(launcher, tablet) as (qmp, serial, guest):
+                wait_for(serial, b"IVOS_BOOT=normal", guest)
+                click(qmp, 100, 100)  # dismiss the greeting without changing a choice
+                wait_color(qmp, folder, 660, 365, "355f49")
                 pixels, width = snap(qmp, "creation-2400")
                 self.assertEqual(width, 2400)
                 self.assertEqual(len(pixels), width * 1440 * 3)
@@ -62,21 +100,56 @@ class WideAuthentication(unittest.TestCase):
                     i = (2 * y * width + 2 * x) * 3
                     return pixels[i : i + 3]
 
-                # Symmetric edges of the 340px-wide card around the actual desktop centre.
-                for inside, outside in ((432, 428), (768, 772)):
-                    self.assertEqual(color(inside, 365), bytes.fromhex("f4f9ff"))
-                    self.assertNotEqual(color(outside, 365), bytes.fromhex("f4f9ff"))
-                # Populate in reverse order to verify independent field hitboxes.
-                for y, text in ((410, PASSWORD), (350, PASSWORD), (290, USERNAME)):
-                    click(qmp, 556, y)
-                    type_text(qmp, text)
-                click(qmp, 599, 465)
+                # The 664-point setup card stays centered in the full logical desktop.
+                for inside, outside in ((270, 266), (930, 934)):
+                    self.assertEqual(color(inside, 365), bytes.fromhex("fbfaf7"))
+                    self.assertNotEqual(color(outside, 365), bytes.fromhex("fbfaf7"))
+
+                def advance(step=None):
+                    click(qmp, 883, 557)
+                    if step is not None:
+                        wait_step(qmp, folder, step)
+                    else:
+                        time.sleep(.17)
+
+                # Exercise the language hitboxes, continue to keyboard and return.
+                click(qmp, 610, 414)
+                wait_color(qmp, folder, 660, 414, "355f49")
+                advance()
+                wait_color(qmp, folder, 660, 365, "355f49")
+                click(qmp, 317, 557)
+                wait_color(qmp, folder, 660, 414, "355f49")
+                click(qmp, 610, 365)
+                wait_color(qmp, folder, 660, 365, "355f49")
+                advance(1)
+                advance(2)
+                for text, step in ((USERNAME, 3), (PASSWORD, None), (PASSWORD, 4)):
+                    click(qmp, 556, 387)
+                    if text == USERNAME:
+                        type_text(qmp, text)
+                    else:
+                        type_setup_secret(qmp, folder, text)
+                    advance(step)
+                advance(5)  # opt out of the PIN
+                click(qmp, 795, 397)  # select the sixth avatar
+                wait_color(qmp, folder, 795, 361, "355f49")
+                snap(qmp, "avatar-2400")
+                advance(6)
+                advance()
                 wait_for(serial, OPEN, guest)
             config_path.write_bytes(original_config)
             with run_guest(launcher, tablet) as (qmp, serial, guest):
-                snap(qmp, "connexion-2400")
+                pixels, width = snap(qmp, "connexion-2400")
+                # Both ends of the input surface must be equidistant from the avatar axis.
+                def pixel(x, y):
+                    start = 3*(y*width+x)
+                    return pixels[start:start+3].hex()
+                xs = [x for x in range(940,1460) if pixel(x,922) == "fffffe"]
+                self.assertTrue(xs)
+                self.assertLessEqual(abs(min(xs)+max(xs)+1-width), 2)
+                self.assertEqual(pixel(1410,922), "355f49")
                 click(qmp, 548, 457)
-                type_text(qmp, PASSWORD)
+                type_login(qmp, PASSWORD)
                 click(qmp, 691, 460)
                 wait_for(serial, OPEN, guest)
 
@@ -84,9 +157,9 @@ class WideAuthentication(unittest.TestCase):
                 wait_for(serial, b"DESKTOP_VIEW=search", guest)
                 type_text(qmp, "lock")
                 key(qmp, "ret")
-                time.sleep(0.3)
+                wait_color(qmp, folder, 690, 451, "355f49")
                 snap(qmp, "verrouillage-2400")
-                type_text(qmp, "incorrect")
+                type_login(qmp, "incorrect")
                 key(qmp, "ret")
                 deadline = time.monotonic() + 12
                 while time.monotonic() < deadline:
@@ -101,7 +174,7 @@ class WideAuthentication(unittest.TestCase):
                     time.sleep(0.1)
                 else:
                     self.fail("The locked form did not report the rejected password.")
-                type_text(qmp, PASSWORD)
+                type_login(qmp, PASSWORD)
                 click(qmp, 692, 460)
                 deadline = time.monotonic() + 15
                 while (
